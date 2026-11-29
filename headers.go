@@ -61,6 +61,12 @@ func SetCacheControl(w http.ResponseWriter, ttl time.Duration) {
 	w.Header().Add("Cache-Control", s)
 }
 
+// DisableCacheControl sets the Cache-Control header on w to no-store,
+// instructing intermediate caches to not store the response.
+func DisableCacheControl(w http.ResponseWriter) {
+	w.Header().Add("Cache-Control", "no-store")
+}
+
 // SetBasicAuth sets the Authorization header on r, using the given username
 // and password.
 //
