@@ -50,6 +50,10 @@ webtools.SetRobotsTag(w, webtools.RobotsYesIndex)
 webtools.SetCacheControl(w, 24 * time.Hour)
 ```
 
+```go
+webtools.DisableCacheControl(w)
+```
+
 - `Authorization`
 
 ```go

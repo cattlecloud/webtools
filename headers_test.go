@@ -18,6 +18,14 @@ func Test_SetCacheControl(t *testing.T) {
 	must.Eq(t, "public, max-age=240", w.Header().Get("Cache-Control"))
 }
 
+func Test_DisableCacheControl(t *testing.T) {
+	t.Parallel()
+
+	w := httptest.NewRecorder()
+	DisableCacheControl(w)
+	must.Eq(t, "no-store", w.Header().Get("Cache-Control"))
+}
+
 func Test_SetContentType(t *testing.T) {
 	t.Parallel()
 
