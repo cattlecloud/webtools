@@ -264,6 +264,29 @@ handler := &middles.SecurityHTTP{
 }
 ```
 
+The `RateLimitHTTP` middleware enforces a fixed-window rate limit on the
+requests it serves, keyed by client IP by default.
+
+```go
+handler := &middles.RateLimitHTTP{
+    Limiter: ratelimit.New(33, time.Hour), // 33 requests per hour
+    H:       router,
+}
+```
+
+#### package webtools/ratelimit
+
+Provides a thread-safe fixed-window rate limiter for stopping
+denial-of-service attacks, keyed by an arbitrary string such as a client IP
+address.
+
+```go
+limiter := ratelimit.New(33, time.Hour)
+if !limiter.Allow(clientIP) {
+    // too many requests
+}
+```
+
 #### package webtools/httpclient
 
 Provides a sharable `http.Client` that sets sensible values for maintaining a
