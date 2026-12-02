@@ -60,6 +60,37 @@ webtools.DisableCacheControl(w)
 webtools.SetBasicAuth(w, "admin", "passw0rd")
 ```
 
+- Content Security Policy
+  - `Content-Security-Policy`
+  - `Strict-Transport-Security`
+  - `X-Content-Type-Options`
+  - `X-Frame-Options`
+  - `Referrer-Policy`
+  - `Permissions-Policy`
+  - `Cross-Origin-Opener-Policy`
+  - `Cross-Origin-Resource-Policy`
+
+```go
+webtools.SetSecurity(w, secure, webtools.DefaultCSP)
+```
+
+Passing an empty `csp` uses `webtools.DefaultCSP`, a strict self-only policy.
+The `secure` argument controls `Strict-Transport-Security`, which must not be
+set for plain HTTP responses.
+
+Build a custom policy from `DefaultCSP` without copying it using `BuildCSP`,
+which applies each option in order:
+
+```go
+csp := webtools.BuildCSP(
+	webtools.WithScriptSrc("https://cdn.example.com"),
+	webtools.WithConnectSrc("https://api.example.com"),
+)
+```
+
+The `With*` options append to their source-list directive, retaining the
+default `'self'` source. Use `WithCSP` to replace the policy outright.
+
 ##### sanitize a url
 
 Use `Sanitize` to remove known trackers from URL parameters.
@@ -219,6 +250,17 @@ user sessions. The primary interface is (optionally) implemented by using the
 type Sessions[I identity.UserIdentity] interface {
 	Create(I, time.Duration) *http.Cookie
 	Match(I, *conceal.Text) error
+}
+```
+
+The `SecurityHTTP` middleware applies a baseline of security response headers
+to every response it serves.
+
+```go
+handler := &middles.SecurityHTTP{
+    Environment: environment, // gates Strict-Transport-Security on non-local
+    CSP:         "",          // empty uses webtools.DefaultCSP
+    H:           router,
 }
 ```
 
