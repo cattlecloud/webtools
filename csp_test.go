@@ -20,7 +20,6 @@ func Test_BuildCSP_scriptSrc(t *testing.T) {
 	want := "default-src 'self'; " +
 		"script-src 'self' https://cdn.jsdelivr.net; " +
 		"style-src 'self'; " +
-		"style-src-attr 'unsafe-inline'; " +
 		"img-src 'self'; " +
 		"font-src 'self'; " +
 		"connect-src 'self'; " +
