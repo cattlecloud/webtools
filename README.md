@@ -91,6 +91,19 @@ csp := webtools.BuildCSP(
 The `With*` options append to their source-list directive, retaining the
 default `'self'` source. Use `WithCSP` to replace the policy outright.
 
+To permit inline styles (a `<style>` block or `style="..."` attribute), append
+`'unsafe-inline'` to the `style-src` directive:
+
+```go
+csp := webtools.BuildCSP(
+	webtools.WithStyleSrc("'unsafe-inline'"),
+)
+```
+
+Inline CSS cannot execute code, and `default-src 'self'` still prevents CSS
+from loading cross-origin resources, so this is a modest trade-off for
+applications that rely on inline styling.
+
 ##### sanitize a url
 
 Use `Sanitize` to remove known trackers from URL parameters.
@@ -237,6 +250,34 @@ Use `SetNoSwap` to keep existing content in place after a HTMX transition. Usefu
 func errorHandler(w http.ResponseWriter, err error) {
     htmx.SetNoSwap(w)
     htmx.Write(w, htmx.Text{Content: err.Error()})
+}
+```
+
+##### Disabling indicator style injection
+
+By default htmx injects a small inline `<style>` block to style request
+indicators. Under a strict Content Security Policy (`style-src 'self'` without
+`'unsafe-inline'`) this injection is blocked. If you don't use `htmx-indicator`,
+disable it with a config meta tag in the page `<head>`:
+
+```html
+<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+```
+
+Place it before the htmx `<script>` tag. If you do use indicators, include the
+CSS that htmx would otherwise inject in your own stylesheet instead:
+
+```css
+.htmx-indicator {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 200ms ease-in;
 }
 ```
 
