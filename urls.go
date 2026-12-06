@@ -57,10 +57,24 @@ func Sanitize(s string) string {
 		"soc_src", "soc_trk",
 
 		// ad clicks
-		"gclid", "fbclid", "msclkid", "ttclid", "twclid", "dclid", "yclid",
+		"gclid", "gclsrc", "gbraid", "wbraid", "fbclid", "msclkid", "ttclid",
+		"twclid", "dclid", "yclid", "s_kwcid",
 
 		// mailers
 		"mc_cid", "mc_eid", "_hsenc", "mkt_tok", "_kx", "_hsmi",
+		"ml_subscriber", "ml_subscriber_hash", "ck_subscriber_id",
+		"vero_id", "vero_conv", "oly_anon_id", "oly_enc_id",
+		"uclick", "uclick_hash", "email_source",
+
+		// google analytics
+		"_ga", "_gl",
+
+		// social share ids
+		"igshid", "ref_src", "ref_url", "li_fat_id", "si", "epik", "pp",
+		"fb_action_ids", "fb_action_types", "sc_cid", "sccid",
+
+		// analytics
+		"s_cid", "cvosrc", "ef_id", "_openstat",
 
 		// guce
 		"guccounter", "guce_referrer", "guce_referrer_sig",

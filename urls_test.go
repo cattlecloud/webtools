@@ -85,6 +85,66 @@ func Test_Sanitize(t *testing.T) {
 			input: "https://example.org?soc_trk=reddit",
 			exp:   "https://example.org",
 		},
+		{
+			name:  "google ads",
+			input: "https://example.org?gclsrc=aw.ds&gbraid=abc&wbraid=def&s_kwcid=xyz",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "google analytics",
+			input: "https://example.org?_ga=GA1.2.123&_gl=1*abc*_ga*123",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "social shares",
+			input: "https://example.org?igshid=abc&ref_src=twsrc%5Etfw&ref_url=https%3A%2F%2Ft.co",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "linkedin",
+			input: "https://example.org?li_fat_id=abc123",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "pinterest",
+			input: "https://example.org?epik=abc&pp=0&si=1",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "mailers",
+			input: "https://example.org?ml_subscriber=1&ml_subscriber_hash=abc&ck_subscriber_id=123",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "mailers vero",
+			input: "https://example.org?vero_id=1&vero_conv=abc",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "omeda",
+			input: "https://example.org?oly_anon_id=1&oly_enc_id=2",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "analytics",
+			input: "https://example.org?s_cid=abc&cvosrc=email&ef_id=xyz&_openstat=abc",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "snapchat",
+			input: "https://example.org?sc_cid=abc&sccid=def",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "facebook actions",
+			input: "https://example.org?fb_action_ids=1&fb_action_types=like",
+			exp:   "https://example.org",
+		},
+		{
+			name:  "email source",
+			input: "https://example.org?email_source=newsletter&uclick=abc&uclick_hash=def",
+			exp:   "https://example.org",
+		},
 	}
 
 	for _, tc := range cases {
