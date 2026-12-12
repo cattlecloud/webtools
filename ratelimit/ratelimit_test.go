@@ -10,10 +10,48 @@ import (
 	"github.com/shoenig/test/must"
 )
 
+func TestNew_Defaults(t *testing.T) {
+	t.Parallel()
+
+	l := New()
+
+	must.Eq(t, defaultLimit, l.limit)
+	must.Eq(t, defaultWindow, l.Window())
+	must.Eq(t, defaultMaxBuckets, l.maxBuckets)
+}
+
+func TestNew_IgnoresNonPositive(t *testing.T) {
+	t.Parallel()
+
+	l := New(
+		WithLimit(0),
+		WithWindow(-time.Second),
+		WithMaxBuckets(-1),
+	)
+
+	must.Eq(t, defaultLimit, l.limit)
+	must.Eq(t, defaultWindow, l.Window())
+	must.Eq(t, defaultMaxBuckets, l.maxBuckets)
+}
+
+func TestNew_Options(t *testing.T) {
+	t.Parallel()
+
+	l := New(
+		WithLimit(7),
+		WithWindow(42*time.Second),
+		WithMaxBuckets(128),
+	)
+
+	must.Eq(t, 7, l.limit)
+	must.Eq(t, 42*time.Second, l.Window())
+	must.Eq(t, 128, l.maxBuckets)
+}
+
 func TestAllow_WithinLimit(t *testing.T) {
 	t.Parallel()
 
-	l := New(3, time.Hour)
+	l := New(WithLimit(3), WithWindow(time.Hour))
 
 	must.True(t, l.Allow("ip"))
 	must.True(t, l.Allow("ip"))
@@ -24,7 +62,7 @@ func TestAllow_WithinLimit(t *testing.T) {
 func TestAllow_WindowResets(t *testing.T) {
 	t.Parallel()
 
-	l := New(2, time.Hour)
+	l := New(WithLimit(2), WithWindow(time.Hour))
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	l.now = func() time.Time { return now }
 
@@ -42,7 +80,7 @@ func TestAllow_WindowResets(t *testing.T) {
 func TestAllow_KeysIndependent(t *testing.T) {
 	t.Parallel()
 
-	l := New(1, time.Hour)
+	l := New(WithLimit(1), WithWindow(time.Hour))
 
 	must.True(t, l.Allow("one"))
 	must.True(t, l.Allow("two"))
@@ -52,15 +90,17 @@ func TestAllow_KeysIndependent(t *testing.T) {
 func TestAllow_SweepsExpired(t *testing.T) {
 	t.Parallel()
 
-	l := New(1, time.Hour)
+	const threshold = 16
+
+	l := New(WithLimit(1), WithWindow(time.Hour), WithMaxBuckets(threshold))
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	l.now = func() time.Time { return now }
 
 	// fill the map past the sweep threshold with distinct keys
-	for i := 0; i < maxBuckets+1; i++ {
+	for i := range threshold + 1 {
 		must.True(t, l.Allow("ip-"+strconv.Itoa(i)))
 	}
-	must.Eq(t, maxBuckets+1, len(l.buckets))
+	must.Eq(t, threshold+1, len(l.buckets))
 
 	// once the window elapses the next Allow sweeps all expired buckets
 	now = now.Add(2 * time.Hour)
@@ -72,7 +112,7 @@ func TestAllow_Concurrent(t *testing.T) {
 	t.Parallel()
 
 	const limit = 100
-	l := New(limit, time.Hour)
+	l := New(WithLimit(limit), WithWindow(time.Hour))
 
 	const workers = 1000
 	var allowed atomic.Int64
@@ -95,6 +135,6 @@ func TestAllow_Concurrent(t *testing.T) {
 func TestWindow(t *testing.T) {
 	t.Parallel()
 
-	l := New(3, 42*time.Second)
+	l := New(WithLimit(3), WithWindow(42*time.Second))
 	must.Eq(t, 42*time.Second, l.Window())
 }

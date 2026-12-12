@@ -16,7 +16,7 @@ func TestRateLimitHTTP_Allows(t *testing.T) {
 
 	run := new(atomic.Bool)
 	rl := &RateLimitHTTP{
-		Limiter: ratelimit.New(1, time.Hour),
+		Limiter: ratelimit.New(ratelimit.WithLimit(1), ratelimit.WithWindow(time.Hour)),
 		H: http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 			run.Store(true)
 		}),
@@ -36,7 +36,7 @@ func TestRateLimitHTTP_DefaultReject(t *testing.T) {
 
 	run := new(atomic.Bool)
 	rl := &RateLimitHTTP{
-		Limiter: ratelimit.New(1, time.Hour),
+		Limiter: ratelimit.New(ratelimit.WithLimit(1), ratelimit.WithWindow(time.Hour)),
 		H: http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 			run.Store(true)
 		}),
@@ -63,7 +63,7 @@ func TestRateLimitHTTP_CustomReject(t *testing.T) {
 	run := new(atomic.Bool)
 	rejected := new(atomic.Bool)
 	rl := &RateLimitHTTP{
-		Limiter: ratelimit.New(1, time.Hour),
+		Limiter: ratelimit.New(ratelimit.WithLimit(1), ratelimit.WithWindow(time.Hour)),
 		Reject: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			rejected.Store(true)
 			w.WriteHeader(http.StatusTeapot)
@@ -89,7 +89,7 @@ func TestRateLimitHTTP_CustomKey(t *testing.T) {
 	t.Parallel()
 
 	rl := &RateLimitHTTP{
-		Limiter: ratelimit.New(1, time.Hour),
+		Limiter: ratelimit.New(ratelimit.WithLimit(1), ratelimit.WithWindow(time.Hour)),
 		Key:     func(r *http.Request) string { return r.URL.Path },
 		H:       http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}),
 	}
@@ -114,7 +114,7 @@ func TestRateLimitHTTP_DefaultKeyIP(t *testing.T) {
 	t.Parallel()
 
 	rl := &RateLimitHTTP{
-		Limiter: ratelimit.New(1, time.Hour),
+		Limiter: ratelimit.New(ratelimit.WithLimit(1), ratelimit.WithWindow(time.Hour)),
 		H:       http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}),
 	}
 
