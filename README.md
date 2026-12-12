@@ -34,6 +34,7 @@ webtools.SetContentType(w, webtools.ContentTypeRSS)
 ```
 
 - `Content-Disposition`
+
 ```go
 webtools.SetAttachment(w, "note.txt")
 ```
@@ -83,8 +84,8 @@ which applies each option in order:
 
 ```go
 csp := webtools.BuildCSP(
-	webtools.WithScriptSrc("https://cdn.example.com"),
-	webtools.WithConnectSrc("https://api.example.com"),
+    webtools.WithScriptSrc("https://cdn.example.com"),
+    webtools.WithConnectSrc("https://api.example.com"),
 )
 ```
 
@@ -96,7 +97,7 @@ To permit inline styles (a `<style>` block or `style="..."` attribute), append
 
 ```go
 csp := webtools.BuildCSP(
-	webtools.WithStyleSrc("'unsafe-inline'"),
+    webtools.WithStyleSrc("'unsafe-inline'"),
 )
 ```
 
@@ -119,9 +120,9 @@ paramter values.
 ##### creating a url
 
 ```go
-u := webtools.CreateURL("example.org", "/some/path", map[string]string {
-  "token": "abc123",
-  "page":  "2",
+u := webtools.CreateURL("example.org", "/some/path", map[string]string{
+    "token": "abc123",
+    "page":  "2",
 })
 ```
 
@@ -197,7 +198,7 @@ type Interface interface {
 
 ```go
 htmx.Write(
-		w, // any io.Writer; typically http.ResponseWriter
+    w, // any io.Writer; typically http.ResponseWriter
     htmx.Text{Content: "Hello, World!"},
 )
 ```
@@ -289,8 +290,8 @@ user sessions. The primary interface is (optionally) implemented by using the
 
 ```go
 type Sessions[I identity.UserIdentity] interface {
-	Create(I, time.Duration) *http.Cookie
-	Match(I, *conceal.Text) error
+    Create(I, time.Duration) *http.Cookie
+    Match(I, *conceal.Text) error
 }
 ```
 
@@ -311,7 +312,7 @@ requests it serves, keyed by client IP by default.
 ```go
 handler := &middles.RateLimitHTTP{
     Limiter: ratelimit.New(
-				// allow 33 requests per hour
+        // allow 33 requests per hour
         ratelimit.WithLimit(33),
         ratelimit.WithWindow(time.Hour),
     ),
@@ -358,13 +359,13 @@ this module.
 type UserIdentity any
 
 type UserData[I UserIdentity] interface {
-	Identity() I
-	Token() *conceal.Text
+    Identity() I
+    Token() *conceal.Text
 }
 
 type UserSession[I UserIdentity] interface {
-	Identity() I
-	Active() bool
+    Identity() I
+    Active() bool
 }
 ```
 
@@ -375,18 +376,16 @@ enabled session token caching. Intended to be used as the implementation details
 of the `middles` and `identity` packages, and by using the `nonces`, `applekeys`,
 `googlekeys`, and `microsoftkeys` packages as OAuth provider token validators.
 
-##### 
-
 #### package webtools/middles/oauth/nonces
 
 Provides an implementation to manage `nonce` values used during the OAuth token
 exchange. The primary interface enables you to `Create` a nonce, and then
-`Consume` the nonce exactly once. 
+`Consume` the nonce exactly once.
 
 ```go
 type Mint interface {
-	Create() *conceal.Text
-	Consume(*conceal.Text) error
+    Create() *conceal.Text
+    Consume(*conceal.Text) error
 }
 ```
 
@@ -397,7 +396,7 @@ issued by Apple.
 
 ```go
 type Validator interface {
-	Validate(string) (*Claims, error)
+    Validate(string) (*Claims, error)
 }
 ```
 
@@ -408,9 +407,10 @@ issued by Google.
 
 ```go
 type Validator interface {
-	Validate(string) (*Claims, error)
+    Validate(string) (*Claims, error)
 }
 ```
+
 #### package webtools/middles/oauth/microsoftkeys
 
 Provides an interface and implementation for validation JWT token claims as
@@ -418,7 +418,7 @@ issued by Microsoft.
 
 ```go
 type Validator interface {
-	Validate(string) (*Claims, error)
+    Validate(string) (*Claims, error)
 }
 ```
 
@@ -437,8 +437,8 @@ _ = csrf.AddTrustedOrigin("https://appleid.apple.com")
 // ...
 
 server := &http.Server{
-	Addr:    address,
-	Handler: csrf.Handler(router),
+    Addr:    address,
+    Handler: csrf.Handler(router),
 }
 ```
 
