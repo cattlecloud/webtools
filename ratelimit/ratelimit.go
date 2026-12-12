@@ -10,16 +10,63 @@ import (
 	"github.com/shoenig/lang"
 )
 
-// maxBuckets is the number of distinct keys to keep track of before sweeping
-// the expired entries.
-const maxBuckets = 4096
+const (
+	// defaultLimit is the number of attempts permitted per window when no
+	// WithLimit option is provided.
+	defaultLimit = 33
+
+	// defaultWindow is the duration over which attempts are counted when no
+	// WithWindow option is provided.
+	defaultWindow = time.Hour
+
+	// defaultMaxBuckets is the number of distinct keys to keep track of before
+	// sweeping the expired entries when no WithMaxBuckets option is provided.
+	defaultMaxBuckets = 4096
+)
+
+// Option customizes a Limiter created by New.
+//
+// Options with non-positive values are ignored, leaving the corresponding
+// default in place.
+type Option func(*Limiter)
+
+// WithLimit sets the maximum number of attempts permitted per window.
+// Non-positive values are ignored.
+func WithLimit(limit int) Option {
+	return func(l *Limiter) {
+		if limit > 0 {
+			l.limit = limit
+		}
+	}
+}
+
+// WithWindow sets the duration over which attempts are counted. Non-positive
+// values are ignored.
+func WithWindow(window time.Duration) Option {
+	return func(l *Limiter) {
+		if window > 0 {
+			l.window = window
+		}
+	}
+}
+
+// WithMaxBuckets sets the number of distinct keys to keep track of before
+// sweeping the expired entries. Non-positive values are ignored.
+func WithMaxBuckets(n int) Option {
+	return func(l *Limiter) {
+		if n > 0 {
+			l.maxBuckets = n
+		}
+	}
+}
 
 // Limiter enforces a fixed-window rate limit keyed by some string, typically
 // an IP address.
 type Limiter struct {
-	limit  int
-	window time.Duration
-	now    func() time.Time
+	limit      int
+	window     time.Duration
+	maxBuckets int
+	now        func() time.Time
 
 	lock    *sync.Mutex
 	buckets map[string]*bucket
@@ -32,14 +79,26 @@ type bucket struct {
 }
 
 // New returns a Limiter permitting at most limit attempts per window.
-func New(limit int, window time.Duration) *Limiter {
-	return &Limiter{
-		limit:   limit,
-		window:  window,
-		now:     time.Now,
-		lock:    new(sync.Mutex),
-		buckets: make(map[string]*bucket),
+//
+// Without options, a Limiter permits 33 attempts per hour and tracks at most
+// 4096 distinct keys before sweeping expired entries.
+func New(opts ...Option) *Limiter {
+	l := &Limiter{
+		limit:      defaultLimit,
+		window:     defaultWindow,
+		maxBuckets: defaultMaxBuckets,
+		now:        time.Now,
+		lock:       new(sync.Mutex),
+		buckets:    make(map[string]*bucket),
 	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(l)
+		}
+	}
+
+	return l
 }
 
 // Allow records an attempt for key and reports whether that attempt is within
@@ -71,7 +130,7 @@ func (l *Limiter) Window() time.Duration {
 // sweep is lazy: it only runs when the map is already large, so the common
 // case does no extra work
 func (l *Limiter) sweep(now time.Time) {
-	if len(l.buckets) <= maxBuckets {
+	if len(l.buckets) <= l.maxBuckets {
 		return
 	}
 

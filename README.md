@@ -310,7 +310,11 @@ requests it serves, keyed by client IP by default.
 
 ```go
 handler := &middles.RateLimitHTTP{
-    Limiter: ratelimit.New(33, time.Hour), // 33 requests per hour
+    Limiter: ratelimit.New(
+				// allow 33 requests per hour
+        ratelimit.WithLimit(33),
+        ratelimit.WithWindow(time.Hour),
+    ),
     H:       router,
 }
 ```
@@ -321,8 +325,15 @@ Provides a thread-safe fixed-window rate limiter for stopping
 denial-of-service attacks, keyed by an arbitrary string such as a client IP
 address.
 
+By default a limiter permits 33 attempts per hour and tracks 4096 distinct
+keys before sweeping expired entries. Use `WithLimit`, `WithWindow`, and
+`WithMaxBuckets` to override these defaults.
+
 ```go
-limiter := ratelimit.New(33, time.Hour)
+limiter := ratelimit.New(
+    ratelimit.WithLimit(33),
+    ratelimit.WithWindow(time.Hour),
+)
 if !limiter.Allow(clientIP) {
     // too many requests
 }
