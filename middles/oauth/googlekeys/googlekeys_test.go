@@ -435,6 +435,91 @@ func TestValidator_MalformedJWKS(t *testing.T) {
 	must.Error(t, err)
 }
 
+func TestValidator_KeyRotation(t *testing.T) {
+	t.Parallel()
+
+	const kid = "rotating-kid"
+	const clientID = "test-client"
+
+	key1, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+	key2, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+
+	encodePEM := func(pub *rsa.PublicKey) string {
+		der, merr := x509.MarshalPKIXPublicKey(pub)
+		must.NoError(t, merr)
+		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: der}))
+	}
+
+	var current atomic.Pointer[rsa.PublicKey]
+	current.Store(&key1.PublicKey)
+
+	var hits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			kid: encodePEM(current.Load()),
+		})
+	}))
+	t.Cleanup(ts.Close)
+
+	baseNow := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := baseNow
+	v, err := New(
+		SetHTTP(ts.Client()),
+		SetClientID(clientID),
+		SetEndpoint(ts.URL),
+		withClock(func() time.Time { return now }),
+	)
+	must.NoError(t, err)
+
+	claims := func() *Claims {
+		return &Claims{
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    "https://accounts.google.com",
+				Audience:  jwt.ClaimStrings{clientID},
+				ExpiresAt: jwt.NewNumericDate(baseNow.Add(time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(baseNow),
+				Subject:   "1234567890",
+			},
+			Email:         "tester@example.com",
+			EmailVerified: true,
+			Nonce:         "rotation-nonce",
+		}
+	}
+
+	sign := func(key *rsa.PrivateKey) string {
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims())
+		token.Header["kid"] = kid
+		signed, serr := token.SignedString(key)
+		must.NoError(t, serr)
+		return signed
+	}
+
+	nonce := conceal.New("rotation-nonce")
+	token1 := sign(key1)
+	mustValid(t, v, token1, nonce)
+	must.Eq(t, int64(1), hits.Load())
+
+	// rotate the provider key under the same kid
+	current.Store(&key2.PublicKey)
+	token2 := sign(key2)
+
+	// cooldown blocks the refresh attempt
+	mustError(t, v, token2, nonce)
+	must.Eq(t, int64(1), hits.Load())
+
+	// after cooldown, the validator refreshes once and succeeds on retry
+	now = baseNow.Add(2 * time.Minute)
+	mustValid(t, v, token2, nonce)
+	must.Eq(t, int64(2), hits.Load())
+
+	// an invalid signature for the same kid still fails
+	mustError(t, v, token1, nonce)
+	must.Eq(t, int64(2), hits.Load())
+}
+
 func TestValidator_UnknownKidsLimitedFetches(t *testing.T) {
 	t.Parallel()
 

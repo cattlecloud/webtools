@@ -75,6 +75,7 @@ func New(opts ...OptionFunc) (Validator, error) {
 		URL:    options.endpoint,
 		Client: options.httpClient,
 		Parse:  parseGoogleKeys,
+		Clock:  options.now,
 	})
 
 	return &validator{
@@ -106,7 +107,32 @@ func (g *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
 		return nil, errors.New("oauth/googlekeys: Google JWT exceeds maximum size")
 	}
 
+	claims, kid, err := g.parse(token)
+
+	// If a cached key failed signature verification, the provider may have
+	// rotated to a new key under the same kid. One bounded refresh + retry
+	// handles that without exceeding the refresh cooldown.
+	if errors.Is(err, jwt.ErrTokenSignatureInvalid) && kid != "" {
+		if g.keys.Refresh() {
+			claims, _, err = g.parse(token)
+		}
+	}
+
+	// unable to get token or parse it
+	if err != nil {
+		return nil, fmt.Errorf("oauth/googlekeys: unable to parse Google JWT: %w", err)
+	}
+
+	if err := validateClaims(claims, g.id, nonce); err != nil {
+		return nil, err
+	}
+
+	return claims, nil
+}
+
+func (g *validator) parse(token string) (*Claims, string, error) {
 	claims := new(Claims)
+	var kid string
 
 	// parse the token into claims object
 	_, err := jwt.ParseWithClaims(
@@ -120,6 +146,7 @@ func (g *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
 			if !ok || keyID == "" {
 				return nil, errors.New("oauth/googlekeys: missing or invalid kid header")
 			}
+			kid = keyID
 			return g.keys.Get(keyID)
 		},
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
@@ -129,17 +156,11 @@ func (g *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
 		jwt.WithLeeway(clockSkewLeeway),
 		jwt.WithTimeFunc(g.now),
 	)
-
-	// unable to get token or parse it
 	if err != nil {
-		return nil, fmt.Errorf("oauth/googlekeys: unable to parse Google JWT: %w", err)
+		return nil, kid, err
 	}
 
-	if err := validateClaims(claims, g.id, nonce); err != nil {
-		return nil, err
-	}
-
-	return claims, nil
+	return claims, kid, nil
 }
 
 func validateClaims(claims *Claims, clientID string, nonce *conceal.Text) error {

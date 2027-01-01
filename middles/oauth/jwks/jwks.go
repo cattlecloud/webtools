@@ -146,6 +146,36 @@ func New(cfg Config) *Cache {
 	return c
 }
 
+// Refresh attempts to refresh the cached key set, subject to the refresh
+// cooldown and singleflight rules. It returns true if a fetch succeeded.
+func (c *Cache) Refresh() bool {
+	now := c.clock()
+
+	c.mu.Lock()
+	if c.inflight != nil {
+		wait := c.inflight
+		c.mu.Unlock()
+		<-wait
+		c.mu.Lock()
+		ok := c.lastErr == nil
+		c.mu.Unlock()
+		return ok
+	}
+	if !c.reserveLocked(now) {
+		c.mu.Unlock()
+		return false
+	}
+	ch := c.inflight
+	c.mu.Unlock()
+
+	c.refresh(ch)
+
+	c.mu.Lock()
+	ok := c.lastErr == nil
+	c.mu.Unlock()
+	return ok
+}
+
 // Get returns the public key for kid.
 //
 // If the key is already cached it is returned immediately, even if stale; a

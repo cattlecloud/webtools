@@ -80,6 +80,7 @@ func New(opts ...OptionFunc) (Validator, error) {
 		URL:    options.endpoint,
 		Client: options.httpClient,
 		Parse:  parseAppleKeys,
+		Clock:  options.now,
 	})
 
 	return &validator{
@@ -111,7 +112,32 @@ func (v *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
 		return nil, errors.New("oauth/applekeys: Apple JWT exceeds maximum size")
 	}
 
+	claims, kid, err := v.parse(token)
+
+	// If a cached key failed signature verification, the provider may have
+	// rotated to a new key under the same kid. One bounded refresh + retry
+	// handles that without exceeding the refresh cooldown.
+	if errors.Is(err, jwt.ErrTokenSignatureInvalid) && kid != "" {
+		if v.keys.Refresh() {
+			claims, _, err = v.parse(token)
+		}
+	}
+
+	// unable to get token or parse it
+	if err != nil {
+		return nil, fmt.Errorf("oauth/applekeys: unable to parse Apple JWT: %w", err)
+	}
+
+	if err := validateClaims(claims, v.id, nonce); err != nil {
+		return nil, err
+	}
+
+	return claims, nil
+}
+
+func (v *validator) parse(token string) (*Claims, string, error) {
 	claims := new(Claims)
+	var kid string
 
 	// parse the token into claims object
 	_, err := jwt.ParseWithClaims(
@@ -125,6 +151,7 @@ func (v *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
 			if !ok || keyID == "" {
 				return nil, errors.New("oauth/applekeys: missing or invalid kid header")
 			}
+			kid = keyID
 			return v.keys.Get(keyID)
 		},
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
@@ -135,17 +162,11 @@ func (v *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
 		jwt.WithLeeway(clockSkewLeeway),
 		jwt.WithTimeFunc(v.now),
 	)
-
-	// unable to get token or parse it
 	if err != nil {
-		return nil, fmt.Errorf("oauth/applekeys: unable to parse Apple JWT: %w", err)
+		return nil, kid, err
 	}
 
-	if err := validateClaims(claims, v.id, nonce); err != nil {
-		return nil, err
-	}
-
-	return claims, nil
+	return claims, kid, nil
 }
 
 func validateClaims(claims *Claims, clientID string, nonce *conceal.Text) error {
@@ -186,6 +207,8 @@ type appleJWKS struct {
 type appleKey struct {
 	Kid string `json:"kid"`
 	Kty string `json:"kty"`
+	Alg string `json:"alg"`
+	Use string `json:"use"`
 	N   string `json:"n"`
 	E   string `json:"e"`
 }
@@ -202,7 +225,7 @@ func parseAppleKeys(body []byte) (map[string]*rsa.PublicKey, error) {
 		if err := json.Unmarshal(raw, &key); err != nil {
 			continue
 		}
-		if key.Kid == "" || key.Kty != "RSA" {
+		if key.Kid == "" || key.Kty != "RSA" || key.Alg != "RS256" || key.Use != "sig" {
 			continue
 		}
 
