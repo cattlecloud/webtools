@@ -320,6 +320,9 @@ handler := &middles.RateLimitHTTP{
 }
 ```
 
+Consider wrapping the OAuth login and callback routes with this middleware as
+defense-in-depth against request flooding; see the OAuth notes below.
+
 #### package webtools/ratelimit
 
 Provides a thread-safe fixed-window rate limiter for stopping
@@ -328,7 +331,8 @@ address.
 
 By default a limiter permits 33 attempts per hour and tracks 4096 distinct
 keys before sweeping expired entries. Use `WithLimit`, `WithWindow`, and
-`WithMaxBuckets` to override these defaults.
+`WithMaxBuckets` to override these defaults. Use `WithClock` to provide a
+custom time source, which is useful for deterministic tests.
 
 ```go
 limiter := ratelimit.New(
@@ -433,6 +437,26 @@ server := &http.Server{
 
 For getting users logged in via their oauth provider, you'll need to have
 handler(s) that go through the oauth handshake.
+
+It is worthwhile to wrap the OAuth login and callback routes with
+`middles.RateLimitHTTP` (or otherwise limit request rates) as defense-in-depth
+against request flooding:
+
+```go
+rateLimited := &middles.RateLimitHTTP{
+    Limiter: ratelimit.New(
+        ratelimit.WithLimit(33),
+        ratelimit.WithWindow(time.Hour),
+    ),
+    H: oauthRouter,
+}
+```
+
+This is complementary to, not a replacement for, the provider-side JWKS
+fetching safeguards and state/nonce binding. `RateLimitHTTP` keys by client IP
+by default, so a distributed attacker can still get requests through; the
+OAuth key validators separately cap outbound JWKS fetches per provider
+regardless of who sends the token.
 
 ### License
 
