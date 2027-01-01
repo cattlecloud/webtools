@@ -34,10 +34,11 @@ func WithCookieClock(now func() time.Time) CookieOption {
 	}
 }
 
-// WithCookieInsecure disables the Secure attribute on the session cookie. This
-// is intended only for local development over HTTP; do not use in production.
-func WithCookieInsecure() CookieOption {
-	return func(o *cookieOptions) { o.secure = false }
+// WithCookieSecure controls the Secure attribute on the session cookie.
+// Session cookies are Secure by default; disabling it is intended only for
+// local development over HTTP and must not be used in production.
+func WithCookieSecure(secure bool) CookieOption {
+	return func(o *cookieOptions) { o.secure = secure }
 }
 
 // CookieFactory creates session cookies carrying an opaque session token.

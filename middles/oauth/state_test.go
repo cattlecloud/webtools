@@ -49,10 +49,10 @@ func TestNewStateManager_Validation(t *testing.T) {
 	_, err = NewStateManager(WithStateCookieName(""))
 	must.Error(t, err)
 
-	_, err = NewStateManager(WithStateInsecure())
+	_, err = NewStateManager(WithStateSecure(false))
 	must.Error(t, err) // default __Host- name requires Secure
 
-	_, err = NewStateManager(WithStateCookieName("oauth_state"), WithStateInsecure())
+	_, err = NewStateManager(WithStateCookieName("oauth_state"), WithStateSecure(false))
 	must.NoError(t, err)
 }
 
