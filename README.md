@@ -291,7 +291,8 @@ user sessions. The primary interface is (optionally) implemented by using the
 ```go
 type Sessions[I identity.UserIdentity] interface {
     Create(I, time.Duration) *http.Cookie
-    Match(I, *conceal.Text) error
+    Lookup(*conceal.Text) (I, *http.Cookie, error)
+    Delete(*conceal.Text) error
 }
 ```
 
@@ -362,13 +363,9 @@ this module.
 ```go
 type UserIdentity any
 
-type UserData[I UserIdentity] interface {
-    Identity() I
-    Token() *conceal.Text
-}
-
 type UserSession[I UserIdentity] interface {
     Identity() I
+    Token() *conceal.Text
     Active() bool
 }
 ```
@@ -379,6 +376,34 @@ Provides implementations for cookie creation, session management, and TTL
 enabled session token caching. Intended to be used as the implementation details
 of the `middles` and `identity` packages, and by using the `nonces`, `applekeys`,
 and `googlekeys` packages as OAuth provider token validators.
+
+Session cookies carry only the opaque random session token; the user ID is
+resolved from the server-side cache. Session cookies default to the
+`__Host-session` name with `Secure`, `HttpOnly`, and `SameSite=Lax`.
+
+```go
+cookies, err := oauth.NewCookieFactory()
+
+// for production, use a shared cache instead of an in-memory one
+cache := oauth.NewVolatileCache[uint64](4096)
+
+sessions, err := oauth.NewSessions(cookies, cache)
+
+cookie := sessions.Create(userID, 24*time.Hour)
+http.SetCookie(w, cookie)
+
+// on logout, remove the server-side session and expire the browser cookie
+done, err := sessions.Logout(token)
+http.SetCookie(w, done)
+
+// after a privilege change, rotate the session token
+cookie, err := sessions.Rotate(token, 24*time.Hour)
+http.SetCookie(w, cookie)
+```
+
+Use `oauth.WithSessionIdleTimeout(d)` with `NewSessions` for sliding session
+expiration; the `SetSession` middleware writes the refreshed cookie on the
+response automatically.
 
 #### package webtools/middles/oauth/nonces
 
