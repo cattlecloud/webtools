@@ -12,7 +12,7 @@ github.com/mileusna/useragent v1.3.5 h1:SJM5NzBmh/hO+4LGeATKpaEX9+b4vcGg2qXGLiNG
 github.com/mileusna/useragent v1.3.5/go.mod h1:3d8TOmwL/5I8pJjyVDteHtgDGcefrFUX4ccGOMKNYYc=
 github.com/shoenig/go-conceal v0.5.7 h1:kMgLaUcrqXZt16W2vEypcDRlV4RSiKikb2dv7TmXpTk=
 github.com/shoenig/go-conceal v0.5.7/go.mod h1:LaKT8gT+AhMJlTjCwlbO+pwhOU7zCjCITLkap3shZPg=
-github.com/shoenig/lang v0.0.8 h1:A6WIzjO8T9rCSVueLIzLj+cHw2Lzm01NEI3x8Oyu9e0=
-github.com/shoenig/lang v0.0.8/go.mod h1:u515SaQYHQgukwYa8K6wftsmSh5aWGxJvSi4zjazNfI=
+github.com/shoenig/lang v0.0.9 h1:pbEDv1T2NT1CK5WbcegG5UZMoJwR+/nvsLCxTYeOTKs=
+github.com/shoenig/lang v0.0.9/go.mod h1:u515SaQYHQgukwYa8K6wftsmSh5aWGxJvSi4zjazNfI=
 github.com/shoenig/test v1.13.2 h1:SaGxHxg7xkRuKuNtuFmHf0LgNGaAgcBT7HN4WHCKfqU=
 github.com/shoenig/test v1.13.2/go.mod h1:MKmiRyEeuFl8y9PCoThaRDgYQZeWBhRQlH99poXz5LI=
