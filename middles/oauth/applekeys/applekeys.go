@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"slices"
 	"time"
 
 	"cattlecloud.net/go/webtools/middles/oauth/jwks"
@@ -18,22 +17,32 @@ import (
 // public is the official oauth certificate endpoint for apple
 const public = "https://appleid.apple.com/auth/keys"
 
-// maxTokenBytes is the maximum accepted JWT size.
-const maxTokenBytes = 8192
+const (
+	// appleIssuer is the only valid issuer for Apple ID tokens.
+	appleIssuer = "https://appleid.apple.com"
+
+	// maxTokenBytes is the maximum accepted JWT size.
+	maxTokenBytes = 8192
+
+	// clockSkewLeeway is the tolerance permitted for time-based claims.
+	clockSkewLeeway = 30 * time.Second
+)
 
 type Claims struct {
 	// JWT standard types (scope: oidc)
 	jwt.RegisteredClaims
 
 	// Apple Custom Types (scope: email)
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
+	Email           string `json:"email"`
+	EmailVerified   bool   `json:"email_verified"`
+	AuthorizedParty string `json:"azp"`
 }
 
 type Options struct {
 	endpoint   string
 	httpClient *http.Client
 	clientID   string
+	now        func() time.Time
 }
 
 type OptionFunc func(*Options)
@@ -50,13 +59,18 @@ func SetEndpoint(s string) OptionFunc {
 	return func(o *Options) { o.endpoint = s }
 }
 
-func New(opts ...OptionFunc) Validator {
+func New(opts ...OptionFunc) (Validator, error) {
 	options := &Options{
 		endpoint: public,
+		now:      time.Now,
 	}
 
 	for _, opt := range opts {
 		opt(options)
+	}
+
+	if options.clientID == "" {
+		return nil, errors.New("oauth/applekeys: client ID is required")
 	}
 
 	keys := jwks.New(jwks.Config{
@@ -68,7 +82,8 @@ func New(opts ...OptionFunc) Validator {
 	return &validator{
 		keys: keys,
 		id:   options.clientID,
-	}
+		now:  options.now,
+	}, nil
 }
 
 type Validator interface {
@@ -78,6 +93,7 @@ type Validator interface {
 type validator struct {
 	keys *jwks.Cache
 	id   string
+	now  func() time.Time
 }
 
 func (v *validator) Validate(token string) (*Claims, error) {
@@ -88,13 +104,26 @@ func (v *validator) Validate(token string) (*Claims, error) {
 	claims := new(Claims)
 
 	// parse the token into claims object
-	parsed, err := jwt.ParseWithClaims(
+	_, err := jwt.ParseWithClaims(
 		token,
 		claims,
 		func(t *jwt.Token) (any, error) {
-			keyID := fmt.Sprintf("%s", t.Header["kid"])
+			if t.Method != jwt.SigningMethodRS256 {
+				return nil, errors.New("oauth/applekeys: unexpected signing method")
+			}
+			keyID, ok := t.Header["kid"].(string)
+			if !ok || keyID == "" {
+				return nil, errors.New("oauth/applekeys: missing or invalid kid header")
+			}
 			return v.keys.Get(keyID)
 		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
+		jwt.WithIssuer(appleIssuer),
+		jwt.WithAudience(v.id),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithLeeway(clockSkewLeeway),
+		jwt.WithTimeFunc(v.now),
 	)
 
 	// unable to get token or parse it
@@ -102,27 +131,35 @@ func (v *validator) Validate(token string) (*Claims, error) {
 		return nil, fmt.Errorf("oauth/applekeys: unable to parse Apple JWT: %w", err)
 	}
 
-	if !parsed.Valid {
-		return nil, errors.New("oauth/applekeys: Apple JWT not valid")
-	}
-
-	if claims.Issuer != "https://appleid.apple.com" {
-		return nil, errors.New("oauth/applekeys: Apple JWT issuer not valid")
-	}
-
-	if !slices.Contains(claims.Audience, v.id) {
-		return nil, errors.New("oauth/applekeys: Apple JWT audience not valid")
-	}
-
-	if claims.ExpiresAt.Before(time.Now()) {
-		return nil, errors.New("oauth/applekeys: Apple JWT is expired")
-	}
-
-	if !claims.EmailVerified {
-		return nil, errors.New("oauth/applekeys: Apple email is not verified")
+	if err := validateClaims(claims, v.id); err != nil {
+		return nil, err
 	}
 
 	return claims, nil
+}
+
+func validateClaims(claims *Claims, clientID string) error {
+	if claims.Subject == "" {
+		return errors.New("oauth/applekeys: Apple JWT subject is required")
+	}
+
+	if claims.IssuedAt == nil {
+		return errors.New("oauth/applekeys: Apple JWT issued-at is required")
+	}
+
+	if !claims.EmailVerified {
+		return errors.New("oauth/applekeys: Apple email is not verified")
+	}
+
+	if claims.AuthorizedParty != "" {
+		if claims.AuthorizedParty != clientID {
+			return errors.New("oauth/applekeys: Apple JWT authorized party not valid")
+		}
+	} else if len(claims.Audience) > 1 {
+		return errors.New("oauth/applekeys: Apple JWT authorized party is required")
+	}
+
+	return nil
 }
 
 type appleJWKS struct {

@@ -402,6 +402,8 @@ issued by Apple.
 type Validator interface {
     Validate(string) (*Claims, error)
 }
+
+validator, err := applekeys.New(applekeys.SetClientID("com.example.app"))
 ```
 
 #### package webtools/middles/oauth/googlekeys
@@ -413,6 +415,8 @@ issued by Google.
 type Validator interface {
     Validate(string) (*Claims, error)
 }
+
+validator, err := googlekeys.New(googlekeys.SetClientID("com.example.app"))
 ```
 
 ### Notes on OAuth
