@@ -384,14 +384,24 @@ and `googlekeys` packages as OAuth provider token validators.
 
 Provides an implementation to manage `nonce` values used during the OAuth token
 exchange. The primary interface enables you to `Create` a nonce, and then
-`Consume` the nonce exactly once.
+`Consume` the nonce exactly once. Nonces expire after a TTL and the number of
+active nonces is bounded.
 
 ```go
 type Mint interface {
-    Create() *conceal.Text
+    Create() (*conceal.Text, error)
     Consume(*conceal.Text) error
 }
+
+mint := nonces.New(
+    nonces.WithTTL(10*time.Minute),
+    nonces.WithCapacity(4096),
+)
 ```
+
+`Create` returns an error if the capacity is reached and no expired nonces can
+be swept. Comparisons are performed against the full token using constant-time
+equality.
 
 #### package webtools/middles/oauth/applekeys
 
@@ -400,7 +410,7 @@ issued by Apple.
 
 ```go
 type Validator interface {
-    Validate(string) (*Claims, error)
+    Validate(oauth.ValidationRequest) (*Claims, error)
 }
 
 validator, err := applekeys.New(applekeys.SetClientID("com.example.app"))
@@ -413,7 +423,7 @@ issued by Google.
 
 ```go
 type Validator interface {
-    Validate(string) (*Claims, error)
+    Validate(oauth.ValidationRequest) (*Claims, error)
 }
 
 validator, err := googlekeys.New(googlekeys.SetClientID("com.example.app"))
@@ -440,7 +450,32 @@ server := &http.Server{
 ```
 
 For getting users logged in via their oauth provider, you'll need to have
-handler(s) that go through the oauth handshake.
+handler(s) that go through the oauth handshake. Use `oauth.StateManager` so that
+each `state` value is opaque, single-use, bounded in lifetime, and bound to the
+initiating browser with a double-submit cookie. Use the same value as the OIDC
+`nonce` request parameter, and pass it to the validator when verifying the ID
+token.
+
+```go
+states, err := oauth.NewStateManager()
+
+// login handler:
+state, cookie, err := states.Create()
+http.SetCookie(w, cookie)
+// redirect to provider with state=state.Unveil() and nonce=state.Unveil()
+
+// callback handler:
+code, state, err := oauth.ParseCodeState(r)
+nonce, done, err := states.Verify(r, state)
+http.SetCookie(w, done)
+// exchange code for idToken, then:
+claims, err := validator.Validate(oauth.ValidationRequest{Token: idToken, Nonce: nonce})
+```
+
+`StateManager` uses `__Host-oauth_state` with `Secure`, `HttpOnly`, and
+`SameSite=Lax` by default. Pending states are stored in-process by `nonces`; if
+you run multiple instances behind a load balancer, use sticky sessions or a
+shared pending-state store.
 
 It is worthwhile to wrap the OAuth login and callback routes with
 `middles.RateLimitHTTP` (or otherwise limit request rates) as defense-in-depth

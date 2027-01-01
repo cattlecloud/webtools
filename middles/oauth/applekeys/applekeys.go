@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"time"
 
+	"cattlecloud.net/go/webtools/middles/oauth"
 	"cattlecloud.net/go/webtools/middles/oauth/jwks"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/shoenig/go-conceal"
 )
 
 // public is the official oauth certificate endpoint for apple
@@ -36,6 +38,7 @@ type Claims struct {
 	Email           string `json:"email"`
 	EmailVerified   bool   `json:"email_verified"`
 	AuthorizedParty string `json:"azp"`
+	Nonce           string `json:"nonce"`
 }
 
 type Options struct {
@@ -87,7 +90,7 @@ func New(opts ...OptionFunc) (Validator, error) {
 }
 
 type Validator interface {
-	Validate(string) (*Claims, error)
+	Validate(oauth.ValidationRequest) (*Claims, error)
 }
 
 type validator struct {
@@ -96,7 +99,14 @@ type validator struct {
 	now  func() time.Time
 }
 
-func (v *validator) Validate(token string) (*Claims, error) {
+func (v *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
+	token := req.Token
+	nonce := req.Nonce
+
+	if nonce == nil || nonce.IsZero() {
+		return nil, errors.New("oauth/applekeys: expected nonce is required")
+	}
+
 	if len(token) > maxTokenBytes {
 		return nil, errors.New("oauth/applekeys: Apple JWT exceeds maximum size")
 	}
@@ -131,14 +141,14 @@ func (v *validator) Validate(token string) (*Claims, error) {
 		return nil, fmt.Errorf("oauth/applekeys: unable to parse Apple JWT: %w", err)
 	}
 
-	if err := validateClaims(claims, v.id); err != nil {
+	if err := validateClaims(claims, v.id, nonce); err != nil {
 		return nil, err
 	}
 
 	return claims, nil
 }
 
-func validateClaims(claims *Claims, clientID string) error {
+func validateClaims(claims *Claims, clientID string, nonce *conceal.Text) error {
 	if claims.Subject == "" {
 		return errors.New("oauth/applekeys: Apple JWT subject is required")
 	}
@@ -157,6 +167,13 @@ func validateClaims(claims *Claims, clientID string) error {
 		}
 	} else if len(claims.Audience) > 1 {
 		return errors.New("oauth/applekeys: Apple JWT authorized party is required")
+	}
+
+	if claims.Nonce == "" {
+		return errors.New("oauth/applekeys: Apple JWT nonce is required")
+	}
+	if !conceal.New(claims.Nonce).Equal(nonce) {
+		return errors.New("oauth/applekeys: Apple JWT nonce is not valid")
 	}
 
 	return nil

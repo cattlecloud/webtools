@@ -3,10 +3,8 @@ package oauth
 import (
 	"errors"
 	"net/http"
-	"regexp"
 
 	"cattlecloud.net/go/forms"
-	"github.com/shoenig/go-conceal"
 )
 
 func ParseIDP(r *http.Request) string {
@@ -35,15 +33,4 @@ func ParseCodeState(r *http.Request) (string, string, error) {
 	}
 
 	return "", "", errors.New(fail)
-}
-
-var nonceRe = regexp.MustCompile(`nonce=([a-f0-9-]{36})`)
-
-func ParseNonce(state string) *conceal.Text {
-	// should be in the form nonce=<uuid>; return empty string if not
-	results := nonceRe.FindStringSubmatch(state)
-	if len(results) != 2 {
-		return conceal.New("")
-	}
-	return conceal.New(results[1])
 }

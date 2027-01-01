@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"time"
 
+	"cattlecloud.net/go/webtools/middles/oauth"
 	"cattlecloud.net/go/webtools/middles/oauth/jwks"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/shoenig/go-conceal"
 )
 
 // public is the official oauth certificate endpoint for google
@@ -31,6 +33,7 @@ type Claims struct {
 	Email           string `json:"email"`
 	EmailVerified   bool   `json:"email_verified"`
 	AuthorizedParty string `json:"azp"`
+	Nonce           string `json:"nonce"`
 }
 
 type Options struct {
@@ -82,7 +85,7 @@ func New(opts ...OptionFunc) (Validator, error) {
 }
 
 type Validator interface {
-	Validate(string) (*Claims, error)
+	Validate(oauth.ValidationRequest) (*Claims, error)
 }
 
 type validator struct {
@@ -91,7 +94,14 @@ type validator struct {
 	now  func() time.Time
 }
 
-func (g *validator) Validate(token string) (*Claims, error) {
+func (g *validator) Validate(req oauth.ValidationRequest) (*Claims, error) {
+	token := req.Token
+	nonce := req.Nonce
+
+	if nonce == nil || nonce.IsZero() {
+		return nil, errors.New("oauth/googlekeys: expected nonce is required")
+	}
+
 	if len(token) > maxTokenBytes {
 		return nil, errors.New("oauth/googlekeys: Google JWT exceeds maximum size")
 	}
@@ -125,14 +135,14 @@ func (g *validator) Validate(token string) (*Claims, error) {
 		return nil, fmt.Errorf("oauth/googlekeys: unable to parse Google JWT: %w", err)
 	}
 
-	if err := validateClaims(claims, g.id); err != nil {
+	if err := validateClaims(claims, g.id, nonce); err != nil {
 		return nil, err
 	}
 
 	return claims, nil
 }
 
-func validateClaims(claims *Claims, clientID string) error {
+func validateClaims(claims *Claims, clientID string, nonce *conceal.Text) error {
 	switch claims.Issuer {
 	case "accounts.google.com", "https://accounts.google.com":
 	default:
@@ -157,6 +167,13 @@ func validateClaims(claims *Claims, clientID string) error {
 		}
 	} else if len(claims.Audience) > 1 {
 		return errors.New("oauth/googlekeys: Google JWT authorized party is required")
+	}
+
+	if claims.Nonce == "" {
+		return errors.New("oauth/googlekeys: Google JWT nonce is required")
+	}
+	if !conceal.New(claims.Nonce).Equal(nonce) {
+		return errors.New("oauth/googlekeys: Google JWT nonce is not valid")
 	}
 
 	return nil
