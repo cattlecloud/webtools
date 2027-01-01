@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"cattlecloud.net/go/webtools/middles/oauth"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/shoenig/go-conceal"
 	"github.com/shoenig/test/must"
 )
 
@@ -28,6 +30,7 @@ type appleTestEnv struct {
 	now        time.Time
 	clientID   string
 	kid        string
+	nonce      *conceal.Text
 	hits       *atomic.Int64
 }
 
@@ -71,6 +74,7 @@ func newAppleTestEnv(t *testing.T) *appleTestEnv {
 		now:        now,
 		clientID:   clientID,
 		kid:        kid,
+		nonce:      conceal.New("apple-test-nonce-1234"),
 		hits:       &hits,
 	}
 }
@@ -86,6 +90,7 @@ func (e *appleTestEnv) claims() *Claims {
 		},
 		Email:         "apple-tester@example.com",
 		EmailVerified: true,
+		Nonce:         e.nonce.Unveil(),
 	}
 }
 
@@ -98,16 +103,16 @@ func (e *appleTestEnv) sign(t *testing.T, method jwt.SigningMethod, claims jwt.C
 	return signed
 }
 
-func mustError(t *testing.T, v Validator, token string) {
+func mustError(t *testing.T, v Validator, token string, nonce *conceal.Text) {
 	t.Helper()
-	claims, err := v.Validate(token)
+	claims, err := v.Validate(oauth.ValidationRequest{Token: token, Nonce: nonce})
 	must.Error(t, err)
 	must.Nil(t, claims)
 }
 
-func mustValid(t *testing.T, v Validator, token string) *Claims {
+func mustValid(t *testing.T, v Validator, token string, nonce *conceal.Text) *Claims {
 	t.Helper()
-	claims, err := v.Validate(token)
+	claims, err := v.Validate(oauth.ValidationRequest{Token: token, Nonce: nonce})
 	must.NoError(t, err)
 	must.NotNil(t, claims)
 	return claims
@@ -135,7 +140,7 @@ func TestValidator_Validate(t *testing.T) {
 	env := newAppleTestEnv(t)
 	token := env.sign(t, jwt.SigningMethodRS256, env.claims(), env.privateKey)
 
-	validatedClaims := mustValid(t, env.validator, token)
+	validatedClaims := mustValid(t, env.validator, token, env.nonce)
 	must.Eq(t, "apple-tester@example.com", validatedClaims.Email)
 	must.True(t, validatedClaims.EmailVerified)
 	must.Eq(t, "apple-user-123", validatedClaims.Subject)
@@ -153,108 +158,120 @@ func TestValidator_Hardening(t *testing.T) {
 	t.Run("missing-exp", func(t *testing.T) {
 		claims := env.claims()
 		claims.ExpiresAt = nil
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("expired", func(t *testing.T) {
 		claims := env.claims()
 		claims.ExpiresAt = jwt.NewNumericDate(env.now.Add(-time.Minute))
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("expired-within-leeway", func(t *testing.T) {
 		claims := env.claims()
 		claims.ExpiresAt = jwt.NewNumericDate(env.now.Add(-10 * time.Second))
-		mustValid(t, env.validator, tokenFor(claims))
+		mustValid(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("not-before-in-future", func(t *testing.T) {
 		claims := env.claims()
 		claims.NotBefore = jwt.NewNumericDate(env.now.Add(2 * time.Minute))
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("not-before-within-leeway", func(t *testing.T) {
 		claims := env.claims()
 		claims.NotBefore = jwt.NewNumericDate(env.now.Add(10 * time.Second))
-		mustValid(t, env.validator, tokenFor(claims))
+		mustValid(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("issued-at-in-future", func(t *testing.T) {
 		claims := env.claims()
 		claims.IssuedAt = jwt.NewNumericDate(env.now.Add(2 * time.Minute))
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("missing-issued-at", func(t *testing.T) {
 		claims := env.claims()
 		claims.IssuedAt = nil
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("missing-subject", func(t *testing.T) {
 		claims := env.claims()
 		claims.Subject = ""
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("wrong-issuer", func(t *testing.T) {
 		claims := env.claims()
 		claims.Issuer = "https://evil.example.com"
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("wrong-audience", func(t *testing.T) {
 		claims := env.claims()
 		claims.Audience = jwt.ClaimStrings{"some-other-client"}
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("multiple-audiences-without-azp", func(t *testing.T) {
 		claims := env.claims()
 		claims.Audience = jwt.ClaimStrings{env.clientID, "other-client"}
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("multiple-audiences-wrong-azp", func(t *testing.T) {
 		claims := env.claims()
 		claims.Audience = jwt.ClaimStrings{env.clientID, "other-client"}
 		claims.AuthorizedParty = "other-client"
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("multiple-audiences-matching-azp", func(t *testing.T) {
 		claims := env.claims()
 		claims.Audience = jwt.ClaimStrings{env.clientID, "other-client"}
 		claims.AuthorizedParty = env.clientID
-		mustValid(t, env.validator, tokenFor(claims))
+		mustValid(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("single-audience-wrong-azp", func(t *testing.T) {
 		claims := env.claims()
 		claims.AuthorizedParty = "other-client"
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("email-not-verified", func(t *testing.T) {
 		claims := env.claims()
 		claims.EmailVerified = false
-		mustError(t, env.validator, tokenFor(claims))
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
+	})
+
+	t.Run("missing-nonce-claim", func(t *testing.T) {
+		claims := env.claims()
+		claims.Nonce = ""
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
+	})
+
+	t.Run("wrong-nonce-claim", func(t *testing.T) {
+		claims := env.claims()
+		claims.Nonce = "different-nonce"
+		mustError(t, env.validator, tokenFor(claims), env.nonce)
 	})
 
 	t.Run("wrong-algorithm-rs384", func(t *testing.T) {
 		token := env.sign(t, jwt.SigningMethodRS384, env.claims(), env.privateKey)
-		mustError(t, env.validator, token)
+		mustError(t, env.validator, token, env.nonce)
 	})
 
 	t.Run("wrong-algorithm-hs256", func(t *testing.T) {
 		token := env.sign(t, jwt.SigningMethodHS256, env.claims(), []byte("secret"))
-		mustError(t, env.validator, token)
+		mustError(t, env.validator, token, env.nonce)
 	})
 
 	t.Run("wrong-algorithm-none", func(t *testing.T) {
 		token := env.sign(t, jwt.SigningMethodNone, env.claims(), jwt.UnsafeAllowNoneSignatureType)
-		mustError(t, env.validator, token)
+		mustError(t, env.validator, token, env.nonce)
 	})
 }
 
@@ -274,11 +291,28 @@ func TestValidator_KidRequired(t *testing.T) {
 		return signed
 	}
 
-	mustError(t, env.validator, signWithoutKid(nil, false))
-	mustError(t, env.validator, signWithoutKid("", true))
-	mustError(t, env.validator, signWithoutKid(123, true))
+	mustError(t, env.validator, signWithoutKid(nil, false), env.nonce)
+	mustError(t, env.validator, signWithoutKid("", true), env.nonce)
+	mustError(t, env.validator, signWithoutKid(123, true), env.nonce)
 
 	// invalid kid headers fail before touching the JWKS cache
+	must.Eq(t, baseHits, env.hits.Load())
+}
+
+func TestValidator_ExpectedNonceRequired(t *testing.T) {
+	t.Parallel()
+
+	env := newAppleTestEnv(t)
+	token := env.sign(t, jwt.SigningMethodRS256, env.claims(), env.privateKey)
+	baseHits := env.hits.Load()
+
+	_, err := env.validator.Validate(oauth.ValidationRequest{Token: token})
+	must.Error(t, err)
+
+	_, err = env.validator.Validate(oauth.ValidationRequest{Token: token, Nonce: conceal.New("")})
+	must.Error(t, err)
+
+	// missing expected nonce fails before touching the JWKS cache
 	must.Eq(t, baseHits, env.hits.Load())
 }
 
@@ -323,17 +357,19 @@ func TestValidator_Clock(t *testing.T) {
 		},
 		Email:         "apple-tester@example.com",
 		EmailVerified: true,
+		Nonce:         "apple-clock-nonce",
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	token.Header["kid"] = kid
 	signed, err := token.SignedString(privateKey)
 	must.NoError(t, err)
 
-	mustValid(t, v, signed)
+	expectedNonce := conceal.New("apple-clock-nonce")
+	mustValid(t, v, signed, expectedNonce)
 
 	// once the injected clock passes expiration plus leeway, the token fails
 	now = now.Add(5*time.Minute + clockSkewLeeway + time.Second)
-	mustError(t, v, signed)
+	mustError(t, v, signed, expectedNonce)
 }
 
 func TestValidator_OversizedToken(t *testing.T) {
@@ -354,7 +390,7 @@ func TestValidator_OversizedToken(t *testing.T) {
 	must.NoError(t, err)
 
 	token := strings.Repeat("a", maxTokenBytes+1)
-	_, err = v.Validate(token)
+	_, err = v.Validate(oauth.ValidationRequest{Token: token, Nonce: conceal.New("test-nonce")})
 	must.Error(t, err)
 	must.Eq(t, 0, hits)
 }
@@ -394,13 +430,14 @@ func TestValidator_MalformedJWKS(t *testing.T) {
 		},
 		Email:         "apple-tester@example.com",
 		EmailVerified: true,
+		Nonce:         "test-nonce",
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	token.Header["kid"] = "small"
 	signed, err := token.SignedString(privateKey)
 	must.NoError(t, err)
 
-	_, err = v.Validate(signed)
+	_, err = v.Validate(oauth.ValidationRequest{Token: signed, Nonce: conceal.New("test-nonce")})
 	must.Error(t, err)
 }
 
@@ -436,13 +473,14 @@ func TestValidator_UnknownKidsLimitedFetches(t *testing.T) {
 			},
 			Email:         "apple-tester@example.com",
 			EmailVerified: true,
+			Nonce:         "test-nonce",
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		token.Header["kid"] = "random-" + strconv.Itoa(i)
 		signed, serr := token.SignedString(privateKey)
 		must.NoError(t, serr)
 
-		_, verr := v.Validate(signed)
+		_, verr := v.Validate(oauth.ValidationRequest{Token: signed, Nonce: conceal.New("test-nonce")})
 		must.Error(t, verr)
 	}
 
