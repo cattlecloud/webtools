@@ -32,10 +32,10 @@ func TestNewCookieFactory_Validation(t *testing.T) {
 	})
 
 	t.Run("insecure requires non-host name", func(t *testing.T) {
-		_, err := NewCookieFactory(WithCookieInsecure())
+		_, err := NewCookieFactory(WithCookieSecure(false))
 		must.Error(t, err)
 
-		cf, err := NewCookieFactory(WithCookieName("session"), WithCookieInsecure())
+		cf, err := NewCookieFactory(WithCookieName("session"), WithCookieSecure(false))
 		must.NoError(t, err)
 		cookie := cf.Create(conceal.New("token"), time.Hour)
 		must.False(t, cookie.Secure)

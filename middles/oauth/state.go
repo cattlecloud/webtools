@@ -58,10 +58,11 @@ func WithStateCapacity(capacity int) StateOption {
 	}
 }
 
-// WithStateInsecure disables the Secure attribute on the state cookie. This is
-// intended only for local development over HTTP; do not use in production.
-func WithStateInsecure() StateOption {
-	return func(o *stateOptions) { o.secure = false }
+// WithStateSecure controls the Secure attribute on the state cookie. State
+// cookies are Secure by default; disabling it is intended only for local
+// development over HTTP and must not be used in production.
+func WithStateSecure(secure bool) StateOption {
+	return func(o *stateOptions) { o.secure = secure }
 }
 
 // StateManager creates and verifies browser-bound OAuth state values.
