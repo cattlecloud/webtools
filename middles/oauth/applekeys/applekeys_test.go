@@ -51,7 +51,7 @@ func newAppleTestEnv(t *testing.T) *appleTestEnv {
 		hits.Add(1)
 		resp := map[string]any{
 			"keys": []map[string]string{
-				{"kid": kid, "kty": "RSA", "n": n, "e": e},
+				{"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "n": n, "e": e},
 			},
 		}
 		jerr := json.NewEncoder(w).Encode(resp)
@@ -331,7 +331,7 @@ func TestValidator_Clock(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		resp := map[string]any{
 			"keys": []map[string]string{
-				{"kid": kid, "kty": "RSA", "n": n, "e": e},
+				{"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "n": n, "e": e},
 			},
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -400,11 +400,14 @@ func TestValidator_MalformedJWKS(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"keys":[
-			{"kid":"", "kty":"RSA", "n":"AQAB", "e":"AQAB"},
-			{"kid":"bad-kty", "kty":"EC", "n":"AQAB", "e":"AQAB"},
-			{"kid":"bad-n", "kty":"RSA", "n":"!!!", "e":"AQAB"},
-			{"kid":"small", "kty":"RSA", "n":"AQAB", "e":"AQAB"},
-			{"kid":123, "kty":"RSA", "n":"AQAB", "e":"AQAB"}
+			{"kid":"", "kty":"RSA", "alg":"RS256", "use":"sig", "n":"AQAB", "e":"AQAB"},
+			{"kid":"bad-kty", "kty":"EC", "alg":"RS256", "use":"sig", "n":"AQAB", "e":"AQAB"},
+			{"kid":"bad-alg", "kty":"RSA", "alg":"RS384", "use":"sig", "n":"AQAB", "e":"AQAB"},
+			{"kid":"bad-use", "kty":"RSA", "alg":"RS256", "use":"enc", "n":"AQAB", "e":"AQAB"},
+			{"kid":"missing-alg-use", "kty":"RSA", "n":"AQAB", "e":"AQAB"},
+			{"kid":"bad-n", "kty":"RSA", "alg":"RS256", "use":"sig", "n":"!!!", "e":"AQAB"},
+			{"kid":"small", "kty":"RSA", "alg":"RS256", "use":"sig", "n":"AQAB", "e":"AQAB"},
+			{"kid":123, "kty":"RSA", "alg":"RS256", "use":"sig", "n":"AQAB", "e":"AQAB"}
 		]}`))
 	}))
 	t.Cleanup(ts.Close)
@@ -439,6 +442,194 @@ func TestValidator_MalformedJWKS(t *testing.T) {
 
 	_, err = v.Validate(oauth.ValidationRequest{Token: signed, Nonce: conceal.New("test-nonce")})
 	must.Error(t, err)
+}
+
+func TestParseAppleKeys(t *testing.T) {
+	t.Parallel()
+
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+
+	n := base64.RawURLEncoding.EncodeToString(privateKey.N.Bytes())
+	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privateKey.E)).Bytes())
+
+	baseKey := func() map[string]any {
+		return map[string]any{
+			"kid": "kid-1",
+			"kty": "RSA",
+			"alg": "RS256",
+			"use": "sig",
+			"n":   n,
+			"e":   e,
+		}
+	}
+
+	parse := func(t *testing.T, keys ...map[string]any) map[string]*rsa.PublicKey {
+		t.Helper()
+		body, jerr := json.Marshal(map[string]any{"keys": keys})
+		must.NoError(t, jerr)
+		result, perr := parseAppleKeys(body)
+		must.NoError(t, perr)
+		return result
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		result := parse(t, baseKey())
+		must.MapLen(t, 1, result)
+		must.True(t, result["kid-1"] != nil)
+	})
+
+	t.Run("wrong kty", func(t *testing.T) {
+		k := baseKey()
+		k["kty"] = "EC"
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("wrong alg", func(t *testing.T) {
+		k := baseKey()
+		k["alg"] = "RS384"
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("wrong use", func(t *testing.T) {
+		k := baseKey()
+		k["use"] = "enc"
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("missing alg", func(t *testing.T) {
+		k := baseKey()
+		delete(k, "alg")
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("missing use", func(t *testing.T) {
+		k := baseKey()
+		delete(k, "use")
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("small modulus", func(t *testing.T) {
+		k := baseKey()
+		k["n"] = "AQAB"
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("exponent 1", func(t *testing.T) {
+		k := baseKey()
+		k["e"] = base64.RawURLEncoding.EncodeToString(big.NewInt(1).Bytes())
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("even exponent", func(t *testing.T) {
+		k := baseKey()
+		k["e"] = base64.RawURLEncoding.EncodeToString(big.NewInt(2).Bytes())
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("exponent exceeds int32", func(t *testing.T) {
+		k := baseKey()
+		huge := new(big.Int).SetUint64((1 << 31) + 1)
+		k["e"] = base64.RawURLEncoding.EncodeToString(huge.Bytes())
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("exponent exceeds int64", func(t *testing.T) {
+		k := baseKey()
+		huge := new(big.Int).Lsh(big.NewInt(1), 100)
+		huge.SetBit(huge, 0, 1) // make it odd
+		k["e"] = base64.RawURLEncoding.EncodeToString(huge.Bytes())
+		must.MapLen(t, 0, parse(t, k))
+	})
+
+	t.Run("invalid json", func(t *testing.T) {
+		_, perr := parseAppleKeys([]byte(`{not-json`))
+		must.Error(t, perr)
+	})
+}
+
+func TestValidator_KeyRotation(t *testing.T) {
+	t.Parallel()
+
+	const kid = "rotating-kid"
+	const clientID = "test-client"
+
+	key1, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+	key2, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+
+	var current atomic.Pointer[rsa.PublicKey]
+	current.Store(&key1.PublicKey)
+
+	var hits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		pub := current.Load()
+		n := base64.RawURLEncoding.EncodeToString(pub.N.Bytes())
+		e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes())
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]string{{
+				"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "n": n, "e": e,
+			}},
+		})
+	}))
+	t.Cleanup(ts.Close)
+
+	baseNow := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := baseNow
+	v, err := New(
+		SetHTTP(ts.Client()),
+		SetClientID(clientID),
+		SetEndpoint(ts.URL),
+		withClock(func() time.Time { return now }),
+	)
+	must.NoError(t, err)
+
+	claims := func() *Claims {
+		return &Claims{
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    appleIssuer,
+				Audience:  jwt.ClaimStrings{clientID},
+				ExpiresAt: jwt.NewNumericDate(baseNow.Add(time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(baseNow),
+				Subject:   "apple-user-123",
+			},
+			Email:         "apple-tester@example.com",
+			EmailVerified: true,
+			Nonce:         "rotation-nonce",
+		}
+	}
+
+	sign := func(key *rsa.PrivateKey) string {
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims())
+		token.Header["kid"] = kid
+		signed, serr := token.SignedString(key)
+		must.NoError(t, serr)
+		return signed
+	}
+
+	nonce := conceal.New("rotation-nonce")
+	token1 := sign(key1)
+	mustValid(t, v, token1, nonce)
+	must.Eq(t, int64(1), hits.Load())
+
+	// rotate the provider key under the same kid
+	current.Store(&key2.PublicKey)
+	token2 := sign(key2)
+
+	// cooldown blocks the refresh attempt
+	mustError(t, v, token2, nonce)
+	must.Eq(t, int64(1), hits.Load())
+
+	// after cooldown, the validator refreshes once and succeeds on retry
+	now = baseNow.Add(2 * time.Minute)
+	mustValid(t, v, token2, nonce)
+	must.Eq(t, int64(2), hits.Load())
+
+	// an invalid signature for the same kid still fails
+	mustError(t, v, token1, nonce)
+	must.Eq(t, int64(2), hits.Load())
 }
 
 func TestValidator_UnknownKidsLimitedFetches(t *testing.T) {

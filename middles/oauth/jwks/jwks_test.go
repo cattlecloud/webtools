@@ -372,6 +372,153 @@ func TestCache_NegativeCache(t *testing.T) {
 	must.Eq(t, int64(2), hits.Load())
 }
 
+func TestCache_Refresh(t *testing.T) {
+	t.Parallel()
+
+	parseLabel := func(body []byte) (map[string]*rsa.PublicKey, error) {
+		var label string
+		if err := json.Unmarshal(body, &label); err != nil {
+			return nil, err
+		}
+		return map[string]*rsa.PublicKey{
+			"k": {N: new(big.Int).SetBytes([]byte(label)), E: 17},
+		}, nil
+	}
+
+	t.Run("rotation and cooldown", func(t *testing.T) {
+		var hits atomic.Int64
+		var mu sync.Mutex
+		label := "one"
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			mu.Lock()
+			current := label
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(current)
+		}))
+		t.Cleanup(server.Close)
+
+		clock := newFakeClock()
+		c := New(Config{
+			URL:        server.URL,
+			Parse:      parseLabel,
+			Clock:      clock.Now,
+			minRefresh: time.Minute,
+		})
+
+		pub, err := c.Get("k")
+		must.NoError(t, err)
+		must.Eq(t, "one", string(pub.N.Bytes()))
+		must.Eq(t, int64(1), hits.Load())
+
+		mu.Lock()
+		label = "two"
+		mu.Unlock()
+
+		// blocked by cooldown
+		must.False(t, c.Refresh())
+		must.Eq(t, int64(1), hits.Load())
+		pub, err = c.Get("k")
+		must.NoError(t, err)
+		must.Eq(t, "one", string(pub.N.Bytes()))
+
+		// allowed after cooldown
+		clock.Advance(time.Minute + time.Second)
+		must.True(t, c.Refresh())
+		must.Eq(t, int64(2), hits.Load())
+
+		pub, err = c.Get("k")
+		must.NoError(t, err)
+		must.Eq(t, "two", string(pub.N.Bytes()))
+
+		// immediately after, cooldown applies again
+		must.False(t, c.Refresh())
+		must.Eq(t, int64(2), hits.Load())
+	})
+
+	t.Run("failed refresh keeps keys", func(t *testing.T) {
+		var hits atomic.Int64
+		var fail atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			if fail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode("one")
+		}))
+		t.Cleanup(server.Close)
+
+		clock := newFakeClock()
+		c := New(Config{
+			URL:        server.URL,
+			Parse:      parseLabel,
+			Clock:      clock.Now,
+			minRefresh: time.Minute,
+		})
+
+		pub, err := c.Get("k")
+		must.NoError(t, err)
+		must.Eq(t, "one", string(pub.N.Bytes()))
+
+		fail.Store(true)
+		clock.Advance(time.Minute + time.Second)
+		must.False(t, c.Refresh())
+		must.Eq(t, int64(2), hits.Load())
+
+		pub, err = c.Get("k")
+		must.NoError(t, err)
+		must.Eq(t, "one", string(pub.N.Bytes()))
+	})
+
+	t.Run("singleflight", func(t *testing.T) {
+		var hits atomic.Int64
+		started := make(chan struct{})
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hits.Add(1) == 2 {
+				close(started)
+				<-release
+			}
+			_ = json.NewEncoder(w).Encode("two")
+		}))
+		t.Cleanup(server.Close)
+
+		clock := newFakeClock()
+		c := New(Config{
+			URL:        server.URL,
+			Parse:      parseLabel,
+			Clock:      clock.Now,
+			minRefresh: time.Minute,
+		})
+
+		_, err := c.Get("k")
+		must.NoError(t, err)
+		clock.Advance(time.Minute + time.Second)
+
+		const workers = 20
+		var wg sync.WaitGroup
+		var successes atomic.Int64
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				if c.Refresh() {
+					successes.Add(1)
+				}
+			}()
+		}
+
+		<-started
+		close(release)
+		wg.Wait()
+
+		must.Eq(t, int64(2), hits.Load())
+		must.True(t, successes.Load() >= 1)
+	})
+}
+
 func TestCache_HeaderTTL(t *testing.T) {
 	t.Parallel()
 
