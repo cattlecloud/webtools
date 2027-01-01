@@ -374,7 +374,7 @@ type UserSession[I UserIdentity] interface {
 Provides implementations for cookie creation, session management, and TTL
 enabled session token caching. Intended to be used as the implementation details
 of the `middles` and `identity` packages, and by using the `nonces`, `applekeys`,
-`googlekeys`, and `microsoftkeys` packages as OAuth provider token validators.
+and `googlekeys` packages as OAuth provider token validators.
 
 #### package webtools/middles/oauth/nonces
 
@@ -404,17 +404,6 @@ type Validator interface {
 
 Provides an interface and implementation for validation JWT token claims as
 issued by Google.
-
-```go
-type Validator interface {
-    Validate(string) (*Claims, error)
-}
-```
-
-#### package webtools/middles/oauth/microsoftkeys
-
-Provides an interface and implementation for validation JWT token claims as
-issued by Microsoft.
 
 ```go
 type Validator interface {
