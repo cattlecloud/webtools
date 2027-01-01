@@ -2,8 +2,6 @@ package middles
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -15,8 +13,10 @@ type Sessions[I identity.UserIdentity] interface {
 	// Create a new session for the given identity and ttl.
 	Create(I, time.Duration) *http.Cookie
 
-	// Match asserts the given token is associated with the user identity.
-	Match(I, *conceal.Text) error
+	// Lookup resolves the user identity associated with token. If the session
+	// was refreshed (for example due to an idle timeout), a new cookie is
+	// returned for the handler to set.
+	Lookup(*conceal.Text) (I, *http.Cookie, error)
 
 	// Delete terminates the session of the given token.
 	Delete(*conceal.Text) error
@@ -41,13 +41,13 @@ type userSessionKey struct{}
 
 var sessionContextKey = userSessionKey{}
 
-type SetSession[D identity.UserData[I], I identity.UserIdentity] struct {
+type SetSession[I identity.UserIdentity] struct {
 	SessionCookieName string
 	Sessions          Sessions[I]
 	Next              http.Handler
 }
 
-func (ss *SetSession[D, I]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (ss *SetSession[I]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	abort := func() {
 		// explicitly set inactive; ensuring no operation requiring a session works
 		none := &session[I]{active: false}
@@ -60,29 +60,26 @@ func (ss *SetSession[D, I]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cookie, cerr := r.Cookie(ss.SessionCookieName)
 
 	// if no cookie, force no session on the context
-	if cerr != nil {
+	if cerr != nil || cookie.Value == "" {
 		abort()
 		return
 	}
 
-	// there is a cookie, now we must verify the cookie is legit
-	var data D
-	bs := fromBase64(cookie.Value)
-	if jerr := json.Unmarshal([]byte(bs), &data); jerr != nil {
+	// resolve the cookie token against the server-side session cache
+	token := conceal.New(cookie.Value)
+	id, refreshed, lerr := ss.Sessions.Lookup(token)
+	if lerr != nil {
+		// unknown, expired, or terminated session; assume no session
 		abort()
 		return
 	}
 
-	// lookup the associated session token from cache
-	merr := ss.Sessions.Match(data.Identity(), data.Token())
-	if merr != nil {
-		// probably malicious; assume no session
-		abort()
-		return
+	if refreshed != nil {
+		http.SetCookie(w, refreshed)
 	}
 
 	// we found a matching token; we can allow the session
-	live := &session[I]{id: data.Identity(), token: data.Token(), active: true}
+	live := &session[I]{id: id, token: token, active: true}
 	ctx2 := context.WithValue(r.Context(), sessionContextKey, live)
 	r2 := r.WithContext(ctx2)
 
@@ -107,9 +104,4 @@ func (s *session[I]) Active() bool {
 
 func (s *session[I]) Token() *conceal.Text {
 	return s.token
-}
-
-func fromBase64(s string) string {
-	b, _ := base64.StdEncoding.DecodeString(s)
-	return string(b)
 }

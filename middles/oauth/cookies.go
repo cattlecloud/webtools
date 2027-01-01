@@ -1,65 +1,111 @@
 package oauth
 
 import (
-	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/shoenig/go-conceal"
 )
 
-// CookieFactory is used to bake cookies representing a user identity and
-// associated unique session token.
+const defaultCookieName = "__Host-session"
+
+type cookieOptions struct {
+	name   string
+	secure bool
+	clock  func() time.Time
+}
+
+// CookieOption customizes a CookieFactory created by NewCookieFactory.
+type CookieOption func(*cookieOptions)
+
+// WithCookieName sets the name of the session cookie.
+func WithCookieName(name string) CookieOption {
+	return func(o *cookieOptions) { o.name = name }
+}
+
+// WithCookieClock sets the clock used to compute cookie expiration.
+func WithCookieClock(now func() time.Time) CookieOption {
+	return func(o *cookieOptions) {
+		if now != nil {
+			o.clock = now
+		}
+	}
+}
+
+// WithCookieInsecure disables the Secure attribute on the session cookie. This
+// is intended only for local development over HTTP; do not use in production.
+func WithCookieInsecure() CookieOption {
+	return func(o *cookieOptions) { o.secure = false }
+}
+
+// CookieFactory creates session cookies carrying an opaque session token.
 //
 // Each cookie minted is of the same name; i.e. the name associated with the
 // cookie in the requester's cookie jar (web browser / http client).
-type CookieFactory[U Unique] struct {
-	Name   string
-	Secure bool
-	Clock  func() time.Time
+type CookieFactory struct {
+	name   string
+	secure bool
+	clock  func() time.Time
 }
 
-// CookieContent is the data stored per session.
-type CookieContent[U Unique] struct {
-	UserToken string `json:"token"`
-	UserID    U      `json:"user_id"`
+// NewCookieFactory creates a CookieFactory.
+//
+// By default cookies use the __Host-session name with Secure, HttpOnly, and
+// SameSite=Lax attributes.
+func NewCookieFactory(opts ...CookieOption) (*CookieFactory, error) {
+	o := &cookieOptions{
+		name:   defaultCookieName,
+		secure: true,
+		clock:  time.Now,
+	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+
+	if o.name == "" {
+		return nil, errors.New("oauth: cookie name is required")
+	}
+	if !o.secure && strings.HasPrefix(o.name, "__Host-") {
+		return nil, errors.New("oauth: __Host- cookie prefix requires Secure")
+	}
+
+	return &CookieFactory{
+		name:   o.name,
+		secure: o.secure,
+		clock:  o.clock,
+	}, nil
 }
 
-// Token returns the secret token associated with the cookie.
-func (cc *CookieContent[U]) Token() *conceal.Text {
-	return conceal.New(cc.UserToken)
-}
-
-// Identity returns the identity associated with the cookie.
-func (cc *CookieContent[U]) Identity() U {
-	return cc.UserID
-}
-
-// Create the cookie.
-func (cf *CookieFactory[U]) Create(
-	id U,
-	token *conceal.Text,
-	ttl time.Duration,
-) *http.Cookie {
-	// compute the future time cookie expires
-	expiration := cf.Clock().Add(ttl)
-
-	// encode the cookie payload as base64 json
-	b, _ := json.Marshal(&CookieContent[U]{
-		UserToken: token.Unveil(),
-		UserID:    id,
-	})
-	encoded := base64.StdEncoding.EncodeToString(b)
-
-	// create and return our delicious cookie
+// Create mints a session cookie carrying the opaque session token.
+func (cf *CookieFactory) Create(token *conceal.Text, ttl time.Duration) *http.Cookie {
 	return &http.Cookie{
-		Name:     cf.Name,
-		Value:    encoded,
+		Name:     cf.name,
+		Value:    token.Unveil(),
 		Path:     "/",
 		HttpOnly: true,
-		Expires:  expiration,
+		Expires:  cf.clock().Add(ttl),
+		MaxAge:   int(ttl.Seconds()),
 		SameSite: http.SameSiteLaxMode,
-		Secure:   cf.Secure,
+		Secure:   cf.secure,
+	}
+}
+
+// Expire returns a cookie that instructs the browser to delete the session
+// cookie.
+func (cf *CookieFactory) Expire() *http.Cookie {
+	return &http.Cookie{
+		Name:     cf.name,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Expires:  time.Unix(1, 0).UTC(),
+		MaxAge:   -1,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   cf.secure,
 	}
 }

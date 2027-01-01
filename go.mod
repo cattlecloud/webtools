@@ -6,6 +6,7 @@ require (
 	cattlecloud.net/go/forms v1.1.0
 	cattlecloud.net/go/scope v1.3.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
+	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/mileusna/useragent v1.3.5
 	github.com/shoenig/go-conceal v0.5.7
 	github.com/shoenig/lang v0.0.9

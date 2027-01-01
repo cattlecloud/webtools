@@ -1,8 +1,7 @@
 package oauth
 
 import (
-	"encoding/base64"
-	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -14,69 +13,74 @@ func testNow() time.Time {
 	return time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 }
 
-const testUser = 12345
-
 type rowid uint // example of Unique type
 
-func TestCookieFactory_Create_NameAndPath(t *testing.T) {
+func TestNewCookieFactory_Validation(t *testing.T) {
 	t.Parallel()
 
-	cf := &CookieFactory[rowid]{
-		Name:  "session-id",
-		Clock: testNow,
-	}
+	t.Run("defaults", func(t *testing.T) {
+		cf, err := NewCookieFactory()
+		must.NoError(t, err)
+		cookie := cf.Create(conceal.New("token"), time.Hour)
+		must.Eq(t, defaultCookieName, cookie.Name)
+		must.True(t, cookie.Secure)
+	})
 
-	token := conceal.New("secret-token")
-	cookie := cf.Create(testUser, token, 1*time.Hour)
-	must.Eq(t, "session-id", cookie.Name)
-	must.Eq(t, "/", cookie.Path)
-	must.True(t, cookie.HttpOnly)
+	t.Run("empty name", func(t *testing.T) {
+		_, err := NewCookieFactory(WithCookieName(""))
+		must.Error(t, err)
+	})
+
+	t.Run("insecure requires non-host name", func(t *testing.T) {
+		_, err := NewCookieFactory(WithCookieInsecure())
+		must.Error(t, err)
+
+		cf, err := NewCookieFactory(WithCookieName("session"), WithCookieInsecure())
+		must.NoError(t, err)
+		cookie := cf.Create(conceal.New("token"), time.Hour)
+		must.False(t, cookie.Secure)
+	})
+
+	t.Run("custom name", func(t *testing.T) {
+		cf, err := NewCookieFactory(WithCookieName("session-id"))
+		must.NoError(t, err)
+		cookie := cf.Create(conceal.New("token"), time.Hour)
+		must.Eq(t, "session-id", cookie.Name)
+	})
 }
 
-func TestCookieFactory_Create_Expiration(t *testing.T) {
+func TestCookieFactory_Create(t *testing.T) {
 	t.Parallel()
 
-	cf := &CookieFactory[rowid]{
-		Clock: testNow,
-	}
-
-	ttl := 2 * time.Hour
-	expectedExpiry := testNow().Add(ttl)
-	token := conceal.New("secret-token")
-	cookie := cf.Create(testUser, token, ttl)
-	must.Eq(t, expectedExpiry, cookie.Expires)
-}
-
-func TestCookieFactory_Create_SecureFlag(t *testing.T) {
-	t.Parallel()
-
-	cf := &CookieFactory[rowid]{
-		Clock:  testNow,
-		Secure: true,
-	}
-
-	token := conceal.New("secret-token")
-	cookie := cf.Create(testUser, token, 1*time.Hour)
-	must.True(t, cookie.Secure)
-}
-
-func TestCookieFactory_Create_ValueEncoding(t *testing.T) {
-	t.Parallel()
-
-	cf := &CookieFactory[rowid]{
-		Clock: testNow,
-	}
-
-	rawToken := "super-secret-session-string"
-	token := conceal.New(rawToken)
-	cookie := cf.Create(testUser, token, 1*time.Hour)
-	decoded, err := base64.StdEncoding.DecodeString(cookie.Value)
+	cf, err := NewCookieFactory(WithCookieClock(testNow))
 	must.NoError(t, err)
 
-	var content CookieContent[rowid]
-	jerr := json.Unmarshal(decoded, &content)
-	must.NoError(t, jerr)
+	token := conceal.New("secret-token")
+	ttl := 2 * time.Hour
+	cookie := cf.Create(token, ttl)
 
-	must.Eq(t, rawToken, content.UserToken)
-	must.Eq(t, testUser, content.UserID)
+	must.Eq(t, defaultCookieName, cookie.Name)
+	must.Eq(t, "secret-token", cookie.Value)
+	must.Eq(t, "/", cookie.Path)
+	must.True(t, cookie.HttpOnly)
+	must.Eq(t, http.SameSiteLaxMode, cookie.SameSite)
+	must.Eq(t, testNow().Add(ttl), cookie.Expires)
+	must.Eq(t, 2*60*60, cookie.MaxAge)
+}
+
+func TestCookieFactory_Expire(t *testing.T) {
+	t.Parallel()
+
+	cf, err := NewCookieFactory(WithCookieName("session-id"), WithCookieClock(testNow))
+	must.NoError(t, err)
+
+	cookie := cf.Expire()
+	must.Eq(t, "session-id", cookie.Name)
+	must.Eq(t, "", cookie.Value)
+	must.Eq(t, "/", cookie.Path)
+	must.True(t, cookie.HttpOnly)
+	must.True(t, cookie.Secure)
+	must.Eq(t, http.SameSiteLaxMode, cookie.SameSite)
+	must.True(t, cookie.MaxAge < 0)
+	must.Eq(t, time.Unix(1, 0).UTC(), cookie.Expires)
 }
