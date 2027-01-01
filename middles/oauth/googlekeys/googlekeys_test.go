@@ -8,6 +8,9 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,40 +82,104 @@ func TestValidator_Validate(t *testing.T) {
 	must.True(t, validation.EmailVerified)
 }
 
-func TestValidator_certsTTL(t *testing.T) {
+func TestValidator_OversizedToken(t *testing.T) {
 	t.Parallel()
 
-	t.Run("actual", func(t *testing.T) {
-		v := new(validator)
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
 
-		response := &http.Response{
-			Header: map[string][]string{
-				"Expires": {"Fri, 01 Nov 2024 00:34:53 GMT"},
+	v := New(
+		SetHTTP(ts.Client()),
+		SetClientID("test-client"),
+		SetEndpoint(ts.URL),
+	)
+
+	token := strings.Repeat("a", maxTokenBytes+1)
+	_, err := v.Validate(token)
+	must.Error(t, err)
+	must.Eq(t, 0, hits)
+}
+
+func TestValidator_MalformedJWKS(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"key1": 123, "key2": "not-a-pem"}`))
+	}))
+	t.Cleanup(ts.Close)
+
+	v := New(
+		SetHTTP(ts.Client()),
+		SetClientID("test-client"),
+		SetEndpoint(ts.URL),
+	)
+
+	claims := &Claims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://accounts.google.com",
+			Audience:  jwt.ClaimStrings{"test-client"},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			Subject:   "1234567890",
+		},
+		Email:         "tester@example.com",
+		EmailVerified: true,
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = "key1"
+	signed, err := token.SignedString(testPrivateKey(t))
+	must.NoError(t, err)
+
+	_, err = v.Validate(signed)
+	must.Error(t, err)
+}
+
+func TestValidator_UnknownKidsLimitedFetches(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{})
+	}))
+	t.Cleanup(ts.Close)
+
+	v := New(
+		SetHTTP(ts.Client()),
+		SetClientID("test-client"),
+		SetEndpoint(ts.URL),
+	)
+
+	privateKey := testPrivateKey(t)
+	for i := range 50 {
+		claims := &Claims{
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    "https://accounts.google.com",
+				Audience:  jwt.ClaimStrings{"test-client"},
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+				Subject:   "1234567890",
 			},
+			Email:         "tester@example.com",
+			EmailVerified: true,
 		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "random-" + strconv.Itoa(i)
+		signed, err := token.SignedString(privateKey)
+		must.NoError(t, err)
 
-		now := time.Date(2024, 10, 31, 13, 50, 10, 0, time.UTC)
+		_, err = v.Validate(signed)
+		must.Error(t, err)
+	}
 
-		ttl := v.certsTTL(now, response)
+	must.Eq(t, int64(1), hits.Load())
+}
 
-		exp := 10*time.Hour + 44*time.Minute + 43*time.Second
-		must.Eq(t, exp, ttl)
-	})
-
-	t.Run("parse-failure", func(t *testing.T) {
-		v := new(validator)
-
-		response := &http.Response{
-			Header: map[string][]string{
-				"Expires": {"Bob, 01 Nov 2024 00:34:53 GMT"},
-			},
-		}
-
-		now := time.Date(2024, 10, 31, 13, 50, 10, 0, time.UTC)
-
-		ttl := v.certsTTL(now, response)
-
-		exp := 1 * time.Hour // the fallback cache expiration
-		must.Eq(t, exp, ttl)
-	})
+func testPrivateKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+	return privateKey
 }

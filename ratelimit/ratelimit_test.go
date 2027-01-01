@@ -59,12 +59,36 @@ func TestAllow_WithinLimit(t *testing.T) {
 	must.False(t, l.Allow("ip"))
 }
 
+func TestWithClock(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	l := New(
+		WithLimit(1),
+		WithWindow(time.Hour),
+		WithClock(func() time.Time { return now }),
+	)
+
+	must.True(t, l.Allow("ip"))
+	must.False(t, l.Allow("ip"))
+
+	// a nil clock is ignored, keeping the configured clock
+	WithClock(nil)(l)
+	must.False(t, l.Allow("ip"))
+
+	now = now.Add(time.Hour + time.Second)
+	must.True(t, l.Allow("ip"))
+}
+
 func TestAllow_WindowResets(t *testing.T) {
 	t.Parallel()
 
-	l := New(WithLimit(2), WithWindow(time.Hour))
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	l.now = func() time.Time { return now }
+	l := New(
+		WithLimit(2),
+		WithWindow(time.Hour),
+		WithClock(func() time.Time { return now }),
+	)
 
 	must.True(t, l.Allow("ip"))
 	must.True(t, l.Allow("ip"))
@@ -92,9 +116,13 @@ func TestAllow_SweepsExpired(t *testing.T) {
 
 	const threshold = 16
 
-	l := New(WithLimit(1), WithWindow(time.Hour), WithMaxBuckets(threshold))
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	l.now = func() time.Time { return now }
+	l := New(
+		WithLimit(1),
+		WithWindow(time.Hour),
+		WithMaxBuckets(threshold),
+		WithClock(func() time.Time { return now }),
+	)
 
 	// fill the map past the sweep threshold with distinct keys
 	for i := range threshold + 1 {

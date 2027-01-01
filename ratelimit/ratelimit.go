@@ -60,6 +60,16 @@ func WithMaxBuckets(n int) Option {
 	}
 }
 
+// WithClock sets the clock function used to determine the current time.
+// A nil function is ignored, leaving time.Now in place.
+func WithClock(now func() time.Time) Option {
+	return func(l *Limiter) {
+		if now != nil {
+			l.now = now
+		}
+	}
+}
+
 // Limiter enforces a fixed-window rate limit keyed by some string, typically
 // an IP address.
 type Limiter struct {

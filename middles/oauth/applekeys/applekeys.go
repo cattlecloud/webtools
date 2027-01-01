@@ -11,13 +11,15 @@ import (
 	"slices"
 	"time"
 
-	"cattlecloud.net/go/scope"
-	"cattlecloud.net/go/webtools/middles/oauth"
+	"cattlecloud.net/go/webtools/middles/oauth/jwks"
 	"github.com/golang-jwt/jwt/v5"
 )
 
 // public is the official oauth certificate endpoint for apple
 const public = "https://appleid.apple.com/auth/keys"
+
+// maxTokenBytes is the maximum accepted JWT size.
+const maxTokenBytes = 8192
 
 type Claims struct {
 	// JWT standard types (scope: oidc)
@@ -30,7 +32,6 @@ type Claims struct {
 
 type Options struct {
 	endpoint   string
-	cache      oauth.Cache[string, *rsa.PublicKey]
 	httpClient *http.Client
 	clientID   string
 }
@@ -51,20 +52,22 @@ func SetEndpoint(s string) OptionFunc {
 
 func New(opts ...OptionFunc) Validator {
 	options := &Options{
-		endpoint:   public,
-		cache:      oauth.NewVolatileCache[*rsa.PublicKey](8),
-		httpClient: &http.Client{Timeout: 1 * time.Minute},
+		endpoint: public,
 	}
 
 	for _, opt := range opts {
 		opt(options)
 	}
 
+	keys := jwks.New(jwks.Config{
+		URL:    options.endpoint,
+		Client: options.httpClient,
+		Parse:  parseAppleKeys,
+	})
+
 	return &validator{
-		vc:  options.cache,
-		hc:  options.httpClient,
-		id:  options.clientID,
-		url: options.endpoint,
+		keys: keys,
+		id:   options.clientID,
 	}
 }
 
@@ -73,13 +76,15 @@ type Validator interface {
 }
 
 type validator struct {
-	vc  oauth.Cache[string, *rsa.PublicKey]
-	hc  *http.Client
-	id  string
-	url string
+	keys *jwks.Cache
+	id   string
 }
 
 func (v *validator) Validate(token string) (*Claims, error) {
+	if len(token) > maxTokenBytes {
+		return nil, errors.New("oauth/applekeys: Apple JWT exceeds maximum size")
+	}
+
 	claims := new(Claims)
 
 	// parse the token into claims object
@@ -88,7 +93,7 @@ func (v *validator) Validate(token string) (*Claims, error) {
 		claims,
 		func(t *jwt.Token) (any, error) {
 			keyID := fmt.Sprintf("%s", t.Header["kid"])
-			return v.getAppleCert(keyID)
+			return v.keys.Get(keyID)
 		},
 	)
 
@@ -120,59 +125,54 @@ func (v *validator) Validate(token string) (*Claims, error) {
 	return claims, nil
 }
 
-func (v *validator) getAppleCert(keyID string) (*rsa.PublicKey, error) {
-	public, exists := v.vc.Get(keyID)
+type appleJWKS struct {
+	Keys []json.RawMessage `json:"keys"`
+}
 
-	switch {
-	case exists:
-		return public, nil
-	default:
-		// no such certificate in the cache;
-		// continue with http request to apple for a certificate
+type appleKey struct {
+	Kid string `json:"kid"`
+	Kty string `json:"kty"`
+	N   string `json:"n"`
+	E   string `json:"e"`
+}
+
+func parseAppleKeys(body []byte) (map[string]*rsa.PublicKey, error) {
+	var doc appleJWKS
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("oauth/applekeys: unable to decode JWKS: %w", err)
 	}
 
-	ctx, cancel := scope.TTL(30 * time.Second)
-	defer cancel()
-
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, v.url, nil)
-	response, derr := v.hc.Do(request)
-	if derr != nil {
-		return nil, derr
-	}
-	defer func() { _ = response.Body.Close() }()
-
-	var data struct {
-		Keys []struct {
-			Kid string `json:"kid"`
-			N   string `json:"n"`
-			E   string `json:"e"`
-		} `json:"keys"`
-	}
-
-	if err := json.NewDecoder(response.Body).Decode(&data); err != nil {
-		return nil, err
-	}
-
-	for _, key := range data.Keys {
-		if key.Kid == keyID {
-			nBytes, err1 := base64.RawURLEncoding.DecodeString(key.N)
-			if err1 != nil {
-				return nil, err1
-			}
-			eBytes, err2 := base64.RawURLEncoding.DecodeString(key.E)
-			if err2 != nil {
-				return nil, err2
-			}
-			n := new(big.Int).SetBytes(nBytes)
-			e := int(new(big.Int).SetBytes(eBytes).Int64())
-			public := &rsa.PublicKey{N: n, E: e}
-
-			// set the key we got into the cache
-			v.vc.Put(keyID, public, 1*time.Hour)
-
-			return public, nil
+	keys := make(map[string]*rsa.PublicKey, len(doc.Keys))
+	for _, raw := range doc.Keys {
+		var key appleKey
+		if err := json.Unmarshal(raw, &key); err != nil {
+			continue
 		}
-	}
+		if key.Kid == "" || key.Kty != "RSA" {
+			continue
+		}
 
-	return nil, errors.New("oauth/applekeys: Apple public key not found")
+		nBytes, err := base64.RawURLEncoding.DecodeString(key.N)
+		if err != nil {
+			continue
+		}
+		eBytes, err := base64.RawURLEncoding.DecodeString(key.E)
+		if err != nil {
+			continue
+		}
+
+		n := new(big.Int).SetBytes(nBytes)
+		e := new(big.Int).SetBytes(eBytes)
+		if n.BitLen() < 2048 || !e.IsInt64() {
+			continue
+		}
+
+		exp := e.Int64()
+		if exp < 3 || exp > (1<<31-1) || exp%2 == 0 {
+			continue
+		}
+
+		keys[key.Kid] = &rsa.PublicKey{N: n, E: int(exp)}
+	}
+	return keys, nil
 }

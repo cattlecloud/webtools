@@ -1,6 +1,7 @@
 package googlekeys
 
 import (
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,13 +9,15 @@ import (
 	"slices"
 	"time"
 
-	"cattlecloud.net/go/scope"
-	"cattlecloud.net/go/webtools/middles/oauth"
+	"cattlecloud.net/go/webtools/middles/oauth/jwks"
 	"github.com/golang-jwt/jwt/v5"
 )
 
 // public is the official oauth certificate endpoint for google
 const public = "https://www.googleapis.com/oauth2/v1/certs"
+
+// maxTokenBytes is the maximum accepted JWT size.
+const maxTokenBytes = 8192
 
 type Claims struct {
 	// JWT standard types (scope: oidc)
@@ -27,7 +30,6 @@ type Claims struct {
 
 type Options struct {
 	endpoint   string
-	cache      oauth.Cache[string, string]
 	httpClient *http.Client
 	clientID   string
 }
@@ -48,20 +50,22 @@ func SetEndpoint(s string) OptionFunc {
 
 func New(opts ...OptionFunc) Validator {
 	options := &Options{
-		endpoint:   public,
-		cache:      oauth.NewVolatileCache[string](8),
-		httpClient: &http.Client{Timeout: 1 * time.Minute},
+		endpoint: public,
 	}
 
 	for _, opt := range opts {
 		opt(options)
 	}
 
+	keys := jwks.New(jwks.Config{
+		URL:    options.endpoint,
+		Client: options.httpClient,
+		Parse:  parseGoogleKeys,
+	})
+
 	return &validator{
-		vc:  options.cache,
-		hc:  options.httpClient,
-		id:  options.clientID,
-		url: options.endpoint,
+		keys: keys,
+		id:   options.clientID,
 	}
 }
 
@@ -70,13 +74,15 @@ type Validator interface {
 }
 
 type validator struct {
-	vc  oauth.Cache[string, string]
-	hc  *http.Client
-	id  string
-	url string
+	keys *jwks.Cache
+	id   string
 }
 
 func (g *validator) Validate(token string) (*Claims, error) {
+	if len(token) > maxTokenBytes {
+		return nil, errors.New("oauth/googlekeys: Google JWT exceeds maximum size")
+	}
+
 	now := time.Now().UTC().Unix()
 
 	claims := new(Claims)
@@ -87,11 +93,7 @@ func (g *validator) Validate(token string) (*Claims, error) {
 		claims,
 		func(t *jwt.Token) (any, error) {
 			keyID := fmt.Sprintf("%s", t.Header["kid"])
-			pem, err := g.getGoogleCert(keyID)
-			if err != nil {
-				return nil, err
-			}
-			return jwt.ParseRSAPublicKeyFromPEM([]byte(pem))
+			return g.keys.Get(keyID)
 		},
 	)
 
@@ -124,57 +126,29 @@ func (g *validator) Validate(token string) (*Claims, error) {
 	return claims2, nil
 }
 
-func (g *validator) getGoogleCert(keyID string) (string, error) {
-	public, exists := g.vc.Get(keyID)
-
-	switch {
-	case exists:
-		return public, nil
-	default:
-		// no such certificate in the cache;
-		// continue with http request to google for a certificate
+func parseGoogleKeys(body []byte) (map[string]*rsa.PublicKey, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("oauth/googlekeys: unable to decode certs: %w", err)
 	}
 
-	ctx, cancel := scope.TTL(30 * time.Second)
-	defer cancel()
+	keys := make(map[string]*rsa.PublicKey, len(doc))
+	for kid, raw := range doc {
+		if kid == "" {
+			continue
+		}
 
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, g.url, nil)
-	response, derr := g.hc.Do(request)
-	if derr != nil {
-		return "", derr
+		var pem string
+		if err := json.Unmarshal(raw, &pem); err != nil {
+			continue
+		}
+
+		public, err := jwt.ParseRSAPublicKeyFromPEM([]byte(pem))
+		if err != nil {
+			continue
+		}
+
+		keys[kid] = public
 	}
-	defer func() { _ = response.Body.Close() }()
-
-	// extract the certificates Expires header to get cache TTL
-	ttl := g.certsTTL(time.Now(), response)
-
-	// extract the content of the response
-	data := make(map[string]string)
-	if err := json.NewDecoder(response.Body).Decode(&data); err != nil {
-		return "", err
-	}
-
-	// iterate each returned key and put it into the cache
-	for k, v := range data {
-		g.vc.Put(k, v, ttl)
-	}
-
-	// lookup the key we actually wanted
-	key, exists := data[keyID]
-	if !exists {
-		return "", errors.New("oauth/googlekeys: Google public key not found")
-	}
-
-	return key, nil
-}
-
-func (g *validator) certsTTL(now time.Time, r *http.Response) time.Duration {
-	header := r.Header.Get("Expires")
-
-	expiration, err := time.Parse("Mon, 02 Jan 2006 15:04:05 MST", header)
-	if err != nil {
-		return 1 * time.Hour
-	}
-
-	return expiration.Sub(now)
+	return keys, nil
 }

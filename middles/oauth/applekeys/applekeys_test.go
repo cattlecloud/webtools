@@ -8,6 +8,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,4 +87,112 @@ func TestValidator_Validate(t *testing.T) {
 	must.Eq(t, "apple-tester@example.com", validatedClaims.Email)
 	must.True(t, validatedClaims.EmailVerified)
 	must.Eq(t, "apple-user-123", validatedClaims.Subject)
+}
+
+func TestValidator_OversizedToken(t *testing.T) {
+	t.Parallel()
+
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+
+	v := New(
+		SetHTTP(ts.Client()),
+		SetClientID("test-client"),
+		SetEndpoint(ts.URL),
+	)
+
+	token := strings.Repeat("a", maxTokenBytes+1)
+	_, err := v.Validate(token)
+	must.Error(t, err)
+	must.Eq(t, 0, hits)
+}
+
+func TestValidator_MalformedJWKS(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[
+			{"kid":"", "kty":"RSA", "n":"AQAB", "e":"AQAB"},
+			{"kid":"bad-kty", "kty":"EC", "n":"AQAB", "e":"AQAB"},
+			{"kid":"bad-n", "kty":"RSA", "n":"!!!", "e":"AQAB"},
+			{"kid":"small", "kty":"RSA", "n":"AQAB", "e":"AQAB"},
+			{"kid":123, "kty":"RSA", "n":"AQAB", "e":"AQAB"}
+		]}`))
+	}))
+	t.Cleanup(ts.Close)
+
+	v := New(
+		SetHTTP(ts.Client()),
+		SetClientID("test-client"),
+		SetEndpoint(ts.URL),
+	)
+
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+
+	now := time.Now()
+	claims := &Claims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://appleid.apple.com",
+			Audience:  jwt.ClaimStrings{"test-client"},
+			ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+			Subject:   "apple-user-123",
+		},
+		Email:         "apple-tester@example.com",
+		EmailVerified: true,
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = "small"
+	signed, err := token.SignedString(privateKey)
+	must.NoError(t, err)
+
+	_, err = v.Validate(signed)
+	must.Error(t, err)
+}
+
+func TestValidator_UnknownKidsLimitedFetches(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{}})
+	}))
+	t.Cleanup(ts.Close)
+
+	v := New(
+		SetHTTP(ts.Client()),
+		SetClientID("test-client"),
+		SetEndpoint(ts.URL),
+	)
+
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	must.NoError(t, err)
+
+	for i := range 50 {
+		now := time.Now()
+		claims := &Claims{
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    "https://appleid.apple.com",
+				Audience:  jwt.ClaimStrings{"test-client"},
+				ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+				Subject:   "apple-user-123",
+			},
+			Email:         "apple-tester@example.com",
+			EmailVerified: true,
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "random-" + strconv.Itoa(i)
+		signed, err := token.SignedString(privateKey)
+		must.NoError(t, err)
+
+		_, err = v.Validate(signed)
+		must.Error(t, err)
+	}
+
+	must.Eq(t, int64(1), hits.Load())
 }
