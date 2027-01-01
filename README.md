@@ -464,7 +464,6 @@ has good support for as of Go 1.25; e.g.
 
 ```go
 csrf := http.NewCrossOriginProtection()
-_ = csrf.AddTrustedOrigin("https://appleid.apple.com")
 
 // ...
 
@@ -473,6 +472,17 @@ server := &http.Server{
     Handler: csrf.Handler(router),
 }
 ```
+
+OAuth callbacks are cross-site top-level GET navigations, which
+`CrossOriginProtection` already permits by default. Do not add the identity
+provider as a trusted origin: `AddTrustedOrigin` would allow that origin to make
+unsafe (state-changing) requests to your application.
+
+`CrossOriginProtection` prevents cross-origin browser requests against your own
+endpoints, but it does not replace OAuth state/nonce binding: an attacker can
+still trick a victim into completing an attacker-initiated login callback.
+Always verify and consume `state` with `oauth.StateManager` and validate the ID
+token nonce as shown below.
 
 For getting users logged in via their oauth provider, you'll need to have
 handler(s) that go through the oauth handshake. Use `oauth.StateManager` so that
